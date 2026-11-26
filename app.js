@@ -791,6 +791,15 @@ async function syncSettings() {
   try {
     if(financialReady){
       const prior=generalSettingsBaseline;
+      if(!prior&&!firebaseSettingsReady){firebaseStatusMessage('Waiting for confirmed settings before syncing.');return false;}
+      if(prior&&['fixedExpenses','kevinMortgage','foodShare','meganR1','meganR2'].some(k=>num(prior[k])!==num(generalSettings[k]))){
+        for(const month of data.months){
+          if(month.id>=currentMonthKey()||month.costBasis||month.savedLocked!=null||!monthHasData(month))continue;
+          month.costBasis={fixedExpenses:num(prior.fixedExpenses),kevinMortgage:num(prior.kevinMortgage),foodShare:num(prior.foodShare),meganR1:num(prior.meganR1),meganR2:num(prior.meganR2)};
+          syncMonth(month,['costBasis']);
+        }
+        save();
+      }
       const changes=Object.fromEntries(Object.entries(generalSettings).filter(([k,v])=>!prior||JSON.stringify(prior[k])!==JSON.stringify(v)));
       if(!Object.keys(changes).length)return true;
       generalSettingsBaseline=JSON.parse(JSON.stringify(generalSettings));
@@ -1146,8 +1155,9 @@ function maybeLockSavedMonths() {
   if (!firebaseUser || !firebaseSettingsReady || !firebaseMonthsConfirmed || snapshotBlocked()) return false;
   const cutoff = fourMonthSavedCutoff(),
     lockedAt = new Date().toISOString(),
-    changed = [];
+    changed = [],costChanges=[];
   data.months.forEach(month => {
+    if(month.id<currentMonthKey()&&monthHasData(month)&&month.savedLocked==null&&!month.costBasis){month.costBasis=monthCostBasis();costChanges.push(month);}
     if (
       month.id <= cutoff &&
       (month.savedLocked === undefined || month.savedLocked === null || month.savedLocked === '')
@@ -1159,8 +1169,10 @@ function maybeLockSavedMonths() {
       changed.push(month);
     }
   });
-  if (!changed.length) return false;
+  if (!changed.length&&!costChanges.length) return false;
   save();
+  const lockedIds=new Set(changed.map(m=>m.id));
+  costChanges.filter(m=>!lockedIds.has(m.id)).forEach(m=>syncMonth(m,['costBasis']));
   changed.forEach(month=>syncMonth(month,['savedLocked','savedLockedAt','costBasis']));
   return true;
 }
@@ -1429,6 +1441,7 @@ function clearPrivateLocalData() {
 async function onFirebaseUser(user) {
   financialReady=false;
   generalSettingsBaseline=null;
+  if(storedData?.settings){const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=data.settings;generalSettingsBaseline=JSON.parse(JSON.stringify(general));}
   firebaseUser = user;
   firebaseTodosConfirmed = false;
   firebaseTodosListenerFailed = false;
@@ -2732,6 +2745,7 @@ async function restoreBackup(event) {
     if(!confirm('Proceed with '+mode.toLowerCase()+'? Verify the safety backup has been saved.'))return;
     const replace=mode==='REPLACE';
     if(!financialOwner()||!navigator.onLine)throw Error('Sign in and connect to restore safely');
+    if(financialQueue.length||financialDraining)throw Error('Pending changes appeared; finish syncing before restoring');
     restoringFinance=true;stopFirebaseListeners();
     const fb=firebaseClient,uid=firebaseUser.uid;
     const mapping={months:'months',entries:'expenses',extraIncome:'extraIncome',todos:'todos',investments:'investments',investmentBalances:'investmentBalances',accounts:'accounts'};
@@ -3678,7 +3692,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       requestAnimationFrame(() => financeNotesInputs.forEach(input => input._resizeToContent?.()));
     }
     normalizeFixedItems();
-    if (fixedItemsNeedSync && firebaseUser) {
+    if (fixedItemsNeedSync && firebaseUser && firebaseSettingsReady) {
       save();
       syncSettings();
       fixedItemsNeedSync = false;
@@ -6022,8 +6036,33 @@ function financeIntegrityRows(source=data){
   for(const e of source.extraIncome)income.set(e.month,(income.get(e.month)||0)+Math.round(e.amount*100));
   return source.months.filter(m=>m.id<=currentMonthKey()&&monthHasData(m)).map(m=>{
     const e=entries.get(m.id)||{},spending=Math.round(m.spending*100)-(e.spending||0)+(income.get(m.id)||0),groceries=Math.round(m.groceries*100)-(e.groceries||0);
-    return {month:m,spending:spending/100,groceries:groceries/100,duplicate:duplicates.has(m.id),locked:m.savedLocked!=null,adjustment:source.settings.planning?.adjustments?.[m.id]||''};
-  }).filter(r=>r.spending||r.groceries||r.duplicate).sort((a,b)=>b.month.id.localeCompare(a.month.id));
+    const utility=['water','electricity','gas'].filter(k=>e[k]&&Math.round(m[k]*100)!==e[k]).map(k=>k);
+    return {month:m,spending:spending/100,groceries:groceries/100,utility,duplicate:duplicates.has(m.id),locked:m.savedLocked!=null,adjustment:source.settings.planning?.adjustments?.[m.id]||''};
+  }).filter(r=>r.spending||r.groceries||r.duplicate||r.utility.length).sort((a,b)=>b.month.id.localeCompare(a.month.id));
+}
+
+function financialAuditDetails(source=data){
+  const issues=[],monthIds=new Set(source.months.map(m=>m.id)),accountIds=new Set(source.settings.investmentAccounts.map(a=>a.id));
+  const duplicates=(records,key,label)=>{
+    const seen=new Set();let count=0;for(const r of records){const id=key(r);if(seen.has(id))count++;seen.add(id);}if(count)issues.push(label+': '+count);
+  };
+  duplicates(source.months,r=>r.id,'Duplicate month IDs');
+  duplicates(source.entries,r=>r.id,'Duplicate expense IDs');
+  duplicates(source.extraIncome,r=>r.id,'Duplicate income IDs');
+  duplicates(source.extraIncome,r=>[r.month,r.amount,r.category,r.description,String(r.createdAt).slice(0,10)].join('|'),'Possible duplicate income');
+  duplicates(source.investmentBalances,r=>r.accountId+'|'+r.date,'Duplicate investment balance dates');
+  duplicates(source.investments,r=>r.id,'Duplicate investment record IDs');
+  let missingMonths=source.entries.filter(r=>!monthIds.has(r.month)).length+source.extraIncome.filter(r=>!monthIds.has(r.month)).length;
+  if(missingMonths)issues.push('Transactions without a monthly record: '+missingMonths);
+  const invalid=source.entries.filter(r=>Math.abs(round(r.original*r.modifier)-r.final)>.01).length;
+  if(invalid)issues.push('Expenses whose final amount differs from amount × modifier: '+invalid);
+  const missingAccounts=source.investments.filter(r=>!accountIds.has(r.accountId)).length+source.investmentBalances.filter(r=>!accountIds.has(r.accountId)).length;
+  if(missingAccounts)issues.push('Investment records without a matching account: '+missingAccounts);
+  const unconfirmed=source.months.filter(m=>m.id<currentMonthKey()&&!monthHasData(m)).length;
+  if(unconfirmed)issues.push('Past incomplete or blank months excluded from savings trends: '+unconfirmed);
+  const locked=source.months.filter(m=>m.costBasis&&m.savedLocked!=null&&Math.abs(calculatedMonthValues(m).saved-m.savedLocked)>.01).length;
+  if(locked)issues.push('Locked savings differing from available cost-basis calculation: '+locked);
+  return issues;
 }
 function projectionGraph(points,keyName='value'){
   const values=points.map(p=>p[keyName]),low=Math.min(0,...values),high=Math.max(1,...values),span=high-low||1;
@@ -6055,7 +6094,7 @@ function renderFinancialPlanning(){
   const current=p.projection||{starting:totals.investments,monthly:0,annual:5,inflation:2.5,years:20,includePlans:true};
   const result=financialProjection(current,p.planned);
   const snapshots=p.snapshots.map(r=>({...r,value:netWorthOf(r)}));
-  const rows=financeIntegrityRows();
+  const rows=financeIntegrityRows(),audit=financialAuditDetails();
   const assetRows=p.assets.map(a=>'<div class="finance-list-row"><div><b>'+escapeHtml(a.name)+'</b><small>'+escapeHtml(a.kind==='asset'?'Asset':'Liability')+'</small></div><strong>'+money(a.balance)+'</strong><button class="button ghost" data-plan-action="asset" data-id="'+a.id+'">Edit</button><button class="button ghost" data-plan-action="deleteAsset" data-id="'+a.id+'">×</button></div>').join('');
   const plans=[...p.planned].sort((a,b)=>a.date.localeCompare(b.date));
   host.innerHTML='<div class="finance-planning-grid">'+
@@ -6069,7 +6108,7 @@ function renderFinancialPlanning(){
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PLANNED MAJOR EXPENSES</p><h2>'+money(plans.filter(r=>!r.completed).reduce((n,r)=>n+r.target,0))+'</h2><p class="small">Upcoming planned costs · '+money(plans.filter(r=>!r.completed).reduce((n,r)=>n+Math.max(0,r.target-r.allocated),0))+' still to allocate</p></div><button class="button primary" data-plan-action="plan">+ Add expense</button></div>'+
   (plans.length?plans.map(r=>'<div class="finance-plan-row"><div class="finance-list-row"><div><b>'+escapeHtml(r.name)+'</b><small>'+r.date+(r.completed?' · Completed':'')+'</small></div><strong>'+money(r.target)+'</strong><button class="button ghost" data-plan-action="plan" data-id="'+r.id+'">Edit</button><button class="button ghost" data-plan-action="deletePlan" data-id="'+r.id+'">×</button></div><progress max="'+Math.max(1,r.target)+'" value="'+Math.min(r.target,r.allocated)+'"></progress><p class="small">'+money(r.allocated)+' allocated · '+money(Math.max(0,r.target-r.allocated))+' remaining</p></div>').join(''):'<p class="small">Add future travel, purchases or other major expenses.</p>')+'</article>'+
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">DATA INTEGRITY</p><h2>Reconciliation</h2><p class="small">Differences can be legitimate legacy totals. Nothing is corrected automatically.</p></div><button class="button ghost" data-plan-action="auditMonth">Month status</button></div>'+
-  (rows.length?rows.slice(0,30).map(r=>'<div class="finance-list-row"><div><b>'+escapeHtml(r.month.label)+'</b><small>Spending difference '+money(r.spending)+' · Groceries '+money(r.groceries)+(r.duplicate?' · Possible duplicate':'')+(r.adjustment?' · '+escapeHtml(r.adjustment):'')+'</small></div><button class="button ghost" data-plan-action="auditMonth" data-id="'+r.month.id+'">Review</button></div>').join(''):'<p class="small">No spending or grocery discrepancies detected.</p>')+'<p class="small">Showing up to 30 recent discrepancies. Use Month status to review any month.</p></article>'+
+  (rows.length?rows.slice(0,30).map(r=>'<div class="finance-list-row"><div><b>'+escapeHtml(r.month.label)+'</b><small>Spending difference '+money(r.spending)+' · Groceries '+money(r.groceries)+(r.duplicate?' · Possible duplicate':'')+(r.utility.length?' · Utility history differs: '+r.utility.join(', '):'')+(r.adjustment?' · '+escapeHtml(r.adjustment):'')+'</small></div><button class="button ghost" data-plan-action="auditMonth" data-id="'+r.month.id+'">Review</button></div>').join(''):'<p class="small">No spending or grocery discrepancies detected.</p>')+'<p class="small">Showing up to 30 recent discrepancies. Use Month status to review any month.</p>'+(audit.length?'<div class="finance-audit-list">'+audit.map(x=>'<p class="small">'+escapeHtml(x)+'</p>').join('')+'</div>':'<p class="small">No other structural discrepancies found.</p>')+'</article>'+
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PRIVATE HISTORICAL DATA</p><h2>Historical travel totals</h2><p class="small">Annual amounts from before detailed category tracking. Stored in your private budget, not source code.</p></div><button class="button ghost" data-plan-action="travel">+ Add year</button></div><button class="button ghost" data-plan-action="importTravel">Import private historical travel file</button>'+Object.entries(data.settings.historicTravel||{}).sort().map(([year,r])=>'<div class="finance-list-row"><span>'+year+' · '+r.months+' months</span><strong>'+money(r.total)+'</strong><button class="button ghost" data-plan-action="travel" data-id="'+year+'">Edit</button></div>').join('')+'</article></div>';
   if(displayMode)applyDisplayMode();
 }
@@ -6104,7 +6143,7 @@ function initializeFinancialPlanning(){
       financeEditDialog('Historical travel',financeField('Year','year',year,'number','min="1900" max="2199" required')+financeField('Annual total','total',r.total,'number','min="0" step=".01" required')+financeField('Months covered','months',r.months,'number','min="1" max="12" required'),v=>{data.settings.historicTravel[v.year]={total:num(v.total),months:Number(v.months)};});
     }else if(action==='auditMonth'){
       const month=id||currentMonthKey(),m=data.months.find(r=>r.id===month);
-      financeEditDialog('Review month',financeField('Month','month',month,'month','required')+'<label>Transaction history<select name="complete"><option value="unknown">Unknown / imported totals</option><option value="yes" '+(m?.ledgerComplete===true?'selected':'')+'>Complete</option><option value="no" '+(m?.ledgerComplete===false?'selected':'')+'>Incomplete / exclude from trends</option></select></label>'+financeField('Adjustment explanation','adjustment',p.adjustments[month]||'','text','maxlength="500"')+'<label><input type="checkbox" name="recalculate"> Recalculate locked savings using available historical cost basis</label>',v=>{const target=data.months.find(r=>r.id===v.month);if(!target){alert('Month not found');return false;}if(v.complete==='unknown')delete target.ledgerComplete;else target.ledgerComplete=v.complete==='yes';p.adjustments[v.month]=v.adjustment;if(v.recalculate==='on'){if(!confirm('Recalculate this historical savings figure? If historical costs are missing, current settings will be used.'))return false;target.costBasis=target.costBasis||monthCostBasis();target.savedLocked=calculatedMonthValues(target).saved;target.savedLockedAt=new Date().toISOString();}save();const patch=['ledgerComplete','costBasis','savedLocked','savedLockedAt'];if(v.complete==='unknown')target.ledgerComplete=null;syncMonth(target,patch);});
+      financeEditDialog('Review month',financeField('Month','month',month,'month','required')+'<label>Transaction history<select name="complete"><option value="unknown">Unknown / imported totals</option><option value="yes" '+(m?.ledgerComplete===true?'selected':'')+'>Complete</option><option value="no" '+(m?.ledgerComplete===false?'selected':'')+'>Incomplete / exclude from trends</option></select></label>'+financeField('Adjustment explanation','adjustment',p.adjustments[month]||'','text','maxlength="500"')+'<label><input type="checkbox" name="recalculate"> Recalculate locked savings using available historical cost basis</label>',v=>{const target=data.months.find(r=>r.id===v.month);if(!target){alert('Month not found');return false;}if(v.recalculate==='on'&&!confirm('Recalculate this historical savings figure? If historical costs are missing, current settings will be used.'))return false;if(v.complete==='unknown')delete target.ledgerComplete;else target.ledgerComplete=v.complete==='yes';p.adjustments[v.month]=v.adjustment;if(v.recalculate==='on'){target.costBasis=target.costBasis||monthCostBasis();target.savedLocked=calculatedMonthValues(target).saved;target.savedLockedAt=new Date().toISOString();}save();const patch=['ledgerComplete','costBasis','savedLocked','savedLockedAt'];if(v.complete==='unknown')target.ledgerComplete=null;syncMonth(target,patch);});
     }
   });
   document.getElementById('retryFinancialSync')?.addEventListener('click',drainFinancialQueue);
