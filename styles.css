@@ -2821,7 +2821,7 @@ body.auth-locked dialog {
 }
 #expenseDialog #newModifierOptions {
   display: grid !important;
-  grid-template-columns: repeat(6, max-content) !important;
+  grid-template-columns: repeat(7, max-content) !important;
   gap: 4px !important;
   justify-content: start;
 }
@@ -2945,7 +2945,7 @@ button {
 }
 #expenseEditDialog #expenseEditModifierOptions {
   display: grid !important;
-  grid-template-columns: repeat(6, max-content) !important;
+  grid-template-columns: repeat(7, max-content) !important;
   gap: 4px !important;
   justify-content: start;
 }
@@ -4505,7 +4505,7 @@ body:not(.auth-locked) #authGate {
 }
 @media (max-width: 680px) {
   .main-nav {
-    grid-template-columns: repeat(6, 1fr) !important;
+    grid-template-columns: repeat(7, 1fr) !important;
   }
   .main-nav .nav-tab {
     min-width: 0;
@@ -5291,3 +5291,27 @@ dialog .dialog-inner,
     justify-self: end;
   }
 }
+
+/* Private financial planning */
+.finance-planning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.finance-panel{min-width:0;display:flex;flex-direction:column;gap:14px;padding:20px}
+.finance-panel-head,.finance-list-row,.finance-sync{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.finance-panel-head>div,.finance-list-row>div{min-width:0;flex:1}
+.finance-panel-head h2{margin:4px 0;font-size:clamp(20px,3vw,30px)}
+.finance-panel .small{margin:0;line-height:1.4}
+.finance-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.finance-kpis>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.finance-kpis span,.finance-list-row small,.finance-sync{font-size:12px;opacity:.8}
+.finance-kpis strong{font-size:clamp(12px,2vw,18px);overflow-wrap:anywhere}
+.finance-list-row{border-bottom:1px solid var(--line,rgba(120,120,120,.15));padding:9px 0;flex-wrap:wrap}
+.finance-list-row small{display:block;margin-top:4px}
+.finance-list-row .button{padding:5px 9px;min-height:28px}
+.finance-plan-row progress{width:100%;height:7px;accent-color:#35a89b}
+.finance-projection-chart{width:100%;height:auto;color:inherit;max-height:220px}
+.finance-sync{margin:0 0 10px;justify-content:flex-end}
+.finance-sync button{min-height:28px;font-size:11px;padding:3px 8px}
+#planningDialog .dialog-grid label{display:flex;flex-direction:column;gap:6px}
+#planningDialog .dialog-grid input[type=checkbox]{align-self:flex-start;width:auto}
+#planningDialog .dialog-grid select{min-height:40px}
+.auth-locked .finance-sync{display:none!important}
+@media(max-width:760px){.finance-planning-grid{grid-template-columns:1fr}.finance-panel{padding:14px}.main-nav .nav-label{font-size:10px}}

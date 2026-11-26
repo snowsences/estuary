@@ -14,6 +14,7 @@ import {
   getDocs,
   onSnapshot,
   runTransaction,
+  writeBatch,
   setDoc,
   deleteDoc,
 } from './vendor/firebase/12.18.0/firebase-firestore.js';
@@ -30,6 +31,7 @@ window.EstuaryFirebase = {
       getDocs,
       onSnapshot,
       runTransaction,
+      writeBatch,
       setDoc,
       deleteDoc,
       GoogleAuthProvider,
