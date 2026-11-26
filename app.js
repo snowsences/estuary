@@ -414,7 +414,7 @@ function normalizePlanning(value){
     assets:unique(source.assets,r=>r&&safeText(r.name,100).trim()?{id:safeId(r.id,'asset'),name:safeText(r.name,100),kind:r.kind==='liability'?'liability':'asset',balance:safeNumber(r.balance,0,1000000000)}:null),
     snapshots:unique(source.snapshots,r=>r&&safeDateId(r.date)?{id:safeDateId(r.date),date:safeDateId(r.date),investments:safeNumber(r.investments,0,1000000000),assets:safeNumber(r.assets,0,1000000000),liabilities:safeNumber(r.liabilities,0,1000000000)}:null).sort((a,b)=>a.date.localeCompare(b.date)),
     planned:unique(source.planned,r=>r&&safeDateId(r.date)&&safeText(r.name,100).trim()?{id:safeId(r.id,'plan'),name:safeText(r.name,100),date:safeDateId(r.date),target:safeNumber(r.target,0,1000000000),allocated:safeNumber(r.allocated,0,1000000000),completed:r.completed===true}:null),
-    projection:source.projection&&typeof source.projection==='object'?{starting:safeNumber(source.projection.starting,0,1000000000),monthly:safeNumber(source.projection.monthly,0,1000000),annual:Math.max(-20,Math.min(30,num(source.projection.annual))),inflation:Math.max(0,Math.min(15,num(source.projection.inflation))),years:Math.max(1,Math.min(60,Math.trunc(num(source.projection.years)||20))),includePlans:source.projection.includePlans!==false}:null,
+    projection:source.projection&&typeof source.projection==='object'?{starting:safeNumber(source.projection.starting,0,1000000000),monthly:safeNumber(source.projection.monthly,0,1000000),annual:Math.max(-20,Math.min(30,num(source.projection.annual))),inflation:Math.max(0,Math.min(15,num(source.projection.inflation))),targetYear:Math.max(1900,Math.min(9999,Math.trunc(num(source.projection.targetYear)||new Date().getFullYear()+Math.max(1,Math.min(60,Math.trunc(num(source.projection.years)||20)))))),includePlans:source.projection.includePlans!==false}:null,
     adjustments:source.adjustments&&typeof source.adjustments==='object'?Object.fromEntries(Object.entries(source.adjustments).filter(([k,v])=>safeMonthId(k)&&typeof v==='string').map(([k,v])=>[k,safeText(v,500)])):{}
   };
 }
@@ -931,6 +931,8 @@ function financialQueueSave(){
 function financialStatus(){
   const el=document.getElementById('financialSyncStatus');
   if(!el)return;
+  const retry=document.getElementById('retryFinancialSync');
+  if(retry)retry.classList.toggle('hidden',!financialFailed||!financialQueue.length);
   el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':financialReady&&firebaseMonthsConfirmed&&firebaseEntriesConfirmed?'All financial changes synced':'Connecting…';
 }
 function enqueueFinancial(op){
@@ -6013,15 +6015,17 @@ function netWorthOf(s){return round(s.investments+s.assets-s.liabilities);}
 function financialProjection(config,plans=[],startDate=new Date()){
   const rate=Math.pow(1+config.annual/100,1/12)-1;
   let value=config.starting,principal=config.starting,withdrawals=0;
-  const points=[{year:0,value,principal,real:value}];
+  const target=Number(config.targetYear);
+  const months=Number.isInteger(target)&&target>0?Math.max(0,Math.min(732,(target-startDate.getFullYear())*12+12-startDate.getMonth())):config.years*12;
+  const points=[{year:target?startDate.getFullYear():0,value,principal,real:value}];
   const first=new Date(startDate.getFullYear(),startDate.getMonth(),1);
-  for(let m=1;m<=config.years*12;m++){
+  for(let m=1;m<=months;m++){
     const date=new Date(first.getFullYear(),first.getMonth()+m-1,1);
     const id=date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0');
     const spend=config.includePlans?plans.filter(p=>!p.completed&&p.date.slice(0,7)===id).reduce((n,p)=>n+p.target,0):0;
     value=value*(value>=0?1+rate:1)+config.monthly-spend;
     principal+=config.monthly-spend;withdrawals+=spend;
-    if(m%12===0)points.push({year:m/12,value,principal,real:value/Math.pow(1+config.inflation/100,m/12)});
+    if(target?date.getMonth()===11||m===months:m%12===0)points.push({year:target?date.getFullYear():m/12,value,principal,real:value/Math.pow(1+config.inflation/100,m/12)});
   }
   return {points,value,principal,withdrawals,real:points.at(-1).real};
 }
@@ -6091,10 +6095,9 @@ function renderFinancialPlanning(){
   const host=document.getElementById('planningContent');
   if(!host||!financialOwner()||document.getElementById('planning').classList.contains('hidden'))return;
   const p=data.settings.planning,totals=planningTotals(p),net=netWorthOf(totals);
-  const current=p.projection||{starting:totals.investments,monthly:0,annual:5,inflation:2.5,years:20,includePlans:true};
+  const current=p.projection||{starting:totals.investments,monthly:0,annual:5,inflation:2.5,targetYear:new Date().getFullYear()+20,includePlans:true};
   const result=financialProjection(current,p.planned);
   const snapshots=p.snapshots.map(r=>({...r,value:netWorthOf(r)}));
-  const rows=financeIntegrityRows(),audit=financialAuditDetails();
   const assetRows=p.assets.map(a=>'<div class="finance-list-row"><div><b>'+escapeHtml(a.name)+'</b><small>'+escapeHtml(a.kind==='asset'?'Asset':'Liability')+'</small></div><strong>'+money(a.balance)+'</strong><button class="button ghost" data-plan-action="asset" data-id="'+a.id+'">Edit</button><button class="button ghost" data-plan-action="deleteAsset" data-id="'+a.id+'">×</button></div>').join('');
   const plans=[...p.planned].sort((a,b)=>a.date.localeCompare(b.date));
   host.innerHTML='<div class="finance-planning-grid">'+
@@ -6102,13 +6105,11 @@ function renderFinancialPlanning(){
   (snapshots.length>=2?projectionGraph(snapshots):'<p class="small">Save dated snapshots to build your net worth history.</p>')+
   '<div class="finance-list">'+assetRows+'</div><button class="button ghost" data-plan-action="asset">+ Add asset or liability</button>'+
   (snapshots.length?'<details><summary>Snapshot history ('+snapshots.length+')</summary>'+[...snapshots].reverse().map(r=>'<div class="finance-list-row"><span>'+r.date+'</span><strong>'+money(r.value)+'</strong><button class="button ghost" data-plan-action="deleteSnapshot" data-id="'+r.id+'">×</button></div>').join('')+'</details>':'')+'</article>'+
-  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">LONG-TERM PROJECTION</p><h2 id="projectionEnd">'+money(result.value)+'</h2><p class="small">After '+current.years+' years · hypothetical, not a guarantee</p></div><button class="button ghost" data-plan-action="projection">Edit assumptions</button></div>'+
+  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">LONG-TERM PROJECTION</p><h2 id="projectionEnd">'+money(result.value)+'</h2><p class="small">By end of '+current.targetYear+' · hypothetical, not a guarantee</p></div><button class="button ghost" data-plan-action="projection">Edit assumptions</button></div>'+
   '<div class="finance-kpis"><div><span>Inflation adjusted</span><strong>'+money(result.real)+'</strong></div><div><span>Net principal</span><strong>'+money(result.principal)+'</strong></div><div><span>Growth</span><strong>'+money(result.value-result.principal)+'</strong></div></div>'+
   projectionGraph(result.points)+'<p class="small">Starting '+money(current.starting)+' · Monthly '+money(current.monthly)+' · '+current.annual+'% annual return · '+current.inflation+'% inflation</p><p class="small">Planned purchases '+money(result.withdrawals)+' '+(current.includePlans?'deducted from projected balance':'excluded')+'. No taxes or fees. Allocations are progress indicators, not additional cash flows.</p><button class="button ghost" data-plan-action="projectionActual">Use current portfolio and historical savings</button></article>'+
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PLANNED MAJOR EXPENSES</p><h2>'+money(plans.filter(r=>!r.completed).reduce((n,r)=>n+r.target,0))+'</h2><p class="small">Upcoming planned costs · '+money(plans.filter(r=>!r.completed).reduce((n,r)=>n+Math.max(0,r.target-r.allocated),0))+' still to allocate</p></div><button class="button primary" data-plan-action="plan">+ Add expense</button></div>'+
   (plans.length?plans.map(r=>'<div class="finance-plan-row"><div class="finance-list-row"><div><b>'+escapeHtml(r.name)+'</b><small>'+r.date+(r.completed?' · Completed':'')+'</small></div><strong>'+money(r.target)+'</strong><button class="button ghost" data-plan-action="plan" data-id="'+r.id+'">Edit</button><button class="button ghost" data-plan-action="deletePlan" data-id="'+r.id+'">×</button></div><progress max="'+Math.max(1,r.target)+'" value="'+Math.min(r.target,r.allocated)+'"></progress><p class="small">'+money(r.allocated)+' allocated · '+money(Math.max(0,r.target-r.allocated))+' remaining</p></div>').join(''):'<p class="small">Add future travel, purchases or other major expenses.</p>')+'</article>'+
-  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">DATA INTEGRITY</p><h2>Reconciliation</h2><p class="small">Differences can be legitimate legacy totals. Nothing is corrected automatically.</p></div><button class="button ghost" data-plan-action="auditMonth">Month status</button></div>'+
-  (rows.length?rows.slice(0,30).map(r=>'<div class="finance-list-row"><div><b>'+escapeHtml(r.month.label)+'</b><small>Spending difference '+money(r.spending)+' · Groceries '+money(r.groceries)+(r.duplicate?' · Possible duplicate':'')+(r.utility.length?' · Utility history differs: '+r.utility.join(', '):'')+(r.adjustment?' · '+escapeHtml(r.adjustment):'')+'</small></div><button class="button ghost" data-plan-action="auditMonth" data-id="'+r.month.id+'">Review</button></div>').join(''):'<p class="small">No spending or grocery discrepancies detected.</p>')+'<p class="small">Showing up to 30 recent discrepancies. Use Month status to review any month.</p>'+(audit.length?'<div class="finance-audit-list">'+audit.map(x=>'<p class="small">'+escapeHtml(x)+'</p>').join('')+'</div>':'<p class="small">No other structural discrepancies found.</p>')+'</article>'+
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PRIVATE HISTORICAL DATA</p><h2>Historical travel totals</h2><p class="small">Annual amounts from before detailed category tracking. Stored in your private budget, not source code.</p></div><button class="button ghost" data-plan-action="travel">+ Add year</button></div><button class="button ghost" data-plan-action="importTravel">Import private historical travel file</button>'+Object.entries(data.settings.historicTravel||{}).sort().map(([year,r])=>'<div class="finance-list-row"><span>'+year+' · '+r.months+' months</span><strong>'+money(r.total)+'</strong><button class="button ghost" data-plan-action="travel" data-id="'+year+'">Edit</button></div>').join('')+'</article></div>';
   if(displayMode)applyDisplayMode();
 }
@@ -6132,9 +6133,9 @@ function initializeFinancialPlanning(){
       const r=p.planned.find(r=>r.id===id)||{name:'',date:localDateKey(),target:0,allocated:0,completed:false};
       financeEditDialog(id?'Edit planned expense':'Plan a major expense',financeField('Name','name',r.name,'text','required maxlength="100"')+financeField('Date','date',r.date,'date','required')+financeField('Target cost','target',r.target,'number','min="0" step=".01" required')+financeField('Allocated so far','allocated',r.allocated,'number','min="0" step=".01" required')+'<label><input type="checkbox" name="completed" '+(r.completed?'checked':'')+'> Completed</label>',v=>{if(!v.name.trim()||!safeDateId(v.date))return false;const next={id:id||crypto.randomUUID(),name:v.name.trim(),date:v.date,target:num(v.target),allocated:num(v.allocated),completed:v.completed==='on'};p.planned=p.planned.filter(x=>x.id!==next.id).concat(next);});
     }else if(action==='projection'||action==='projectionActual'){
-      let c=p.projection||{starting:latestPortfolioTotal(),monthly:0,annual:5,inflation:2.5,years:20,includePlans:true};
+      let c=p.projection||{starting:latestPortfolioTotal(),monthly:0,annual:5,inflation:2.5,targetYear:new Date().getFullYear()+20,includePlans:true};
       if(action==='projectionActual'){const months=data.months.filter(m=>m.id<currentMonthKey()&&monthHasData(m)).slice(-12);c={...c,starting:latestPortfolioTotal(),monthly:Math.max(0,months.length?round(months.reduce((n,m)=>n+total(m).saved,0)/months.length):0)};}
-      financeEditDialog('Projection assumptions',financeField('Starting portfolio','starting',c.starting,'number','min="0" step=".01" required')+financeField('Monthly contribution','monthly',c.monthly,'number','min="0" step=".01" required')+financeField('Annual return (%)','annual',c.annual,'number','min="-20" max="30" step=".1" required')+financeField('Inflation (%)','inflation',c.inflation,'number','min="0" max="15" step=".1" required')+financeField('Years','years',c.years,'number','min="1" max="60" required')+'<label><input type="checkbox" name="includePlans" '+(c.includePlans?'checked':'')+'> Include planned expenses</label>',v=>{p.projection={starting:num(v.starting),monthly:num(v.monthly),annual:num(v.annual),inflation:num(v.inflation),years:Number(v.years),includePlans:v.includePlans==='on'};});
+      financeEditDialog('Projection assumptions',financeField('Starting portfolio','starting',c.starting,'number','min="0" step=".01" required')+financeField('Monthly contribution','monthly',c.monthly,'number','min="0" step=".01" required')+financeField('Annual return (%)','annual',c.annual,'number','min="-20" max="30" step=".1" required')+financeField('Inflation (%)','inflation',c.inflation,'number','min="0" max="15" step=".1" required')+financeField('Target year','targetYear',c.targetYear,'number','min="'+new Date().getFullYear()+'" max="'+(new Date().getFullYear()+60)+'" step="1" required')+'<label><input type="checkbox" name="includePlans" '+(c.includePlans?'checked':'')+'> Include planned expenses</label>',v=>{p.projection={starting:num(v.starting),monthly:num(v.monthly),annual:num(v.annual),inflation:num(v.inflation),targetYear:Number(v.targetYear),includePlans:v.includePlans==='on'};});
     }else if(action==='importTravel'){
       const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
       input.onchange=async()=>{try{if(!financialOwner())return;const file=input.files[0];if(!file||file.size>100000)return;const imported=JSON.parse(await file.text());if(imported.format!=='estuary-historical-travel'||!imported.historicTravel)throw Error('Invalid private travel file');const clean=normalizeSettings({historicTravel:imported.historicTravel}).historicTravel;if(!Object.keys(clean).length)throw Error('No valid years');if(!confirm('Import '+Object.keys(clean).length+' historical travel totals into your private budget?'))return;data.settings.historicTravel={...data.settings.historicTravel,...clean};persistPlanning();}catch(error){alert(error.message);}};input.click();
