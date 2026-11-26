@@ -21,8 +21,8 @@
       rel="stylesheet"
     />
     <title>Estuary</title>
-    <meta name="estuary-release" content="135" />
-    <link rel="stylesheet" href="styles.css?v=135" />
+    <meta name="estuary-release" content="136" />
+    <link rel="stylesheet" href="styles.css?v=136" />
   </head>
   <body class="auth-locked">
     <main class="app">
@@ -78,7 +78,7 @@
       <section id="overview">
         <select class="hidden" id="monthPicker"></select>
         <aside id="utilityAlert" class="utility-alert hidden" role="status" aria-live="polite"></aside>
-        <div class="metrics overview-metrics" id="metrics"></div>
+        <details id="overviewCustomize" class="overview-customize"></details><div id="financeSkeleton" class="finance-skeleton hidden" aria-label="Loading budget"><i></i><i></i><i></i><i></i></div><div class="metrics overview-metrics" id="metrics"></div>
         <section class="charts" id="chartArea"></section>
       </section>
       <section id="months" class="hidden">
@@ -289,7 +289,7 @@
             ><input id="investmentDate" type="date" aria-label="Contribution date" required /></label
           ><label class="full-row"
             ><span>Account</span>
-            <div class="option-grid investment-account-options" id="investmentAccountOptions"></div>
+            <div class="option-grid investment-account-options" id="investmentAccountOptions"></div><label class="full-row"><span>Cash flow type</span><select id="investmentFlowType"><option>Your contribution</option><option>Employer contribution</option><option>Withdrawal</option><option>Transfer in</option><option>Transfer out</option></select></label>
             <input id="investmentAccount" type="hidden" /></label
           ><label class="full-row"
             ><span>Description <small>(optional)</small></span
@@ -433,7 +433,7 @@
         </div>
       </div>
     </dialog>
-    <dialog id="planningDialog"></dialog><script src="app.js?v=135"></script>
+    <div id="financeUndo" class="finance-undo hidden" role="status"><span></span><button class="button ghost" id="financeUndoButton">Undo</button></div><dialog id="planningDialog"></dialog><script src="app.js?v=136"></script>
     <script type="module" src="firebase-init.js"></script>
   </body>
 </html>

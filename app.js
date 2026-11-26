@@ -210,17 +210,52 @@ function normalizeTodoRecord(value, fallbackId = '') {
   if (!isEstuaryTodoId(value?.id || fallbackId)) return null;
   return normalizeTodoValue(value, fallbackId);
 }
+const investmentFlowTypes=['Your contribution','Employer contribution','Withdrawal','Transfer in','Transfer out'];
+function investmentFlow(entry){return ['Withdrawal','Transfer out'].includes(entry.contributionType)?-entry.amount:entry.amount;}
+function investmentReturns(history,flows){
+  if(history.length<2)return {xirr:null,twr:null};
+  const ordered=[...new Map([...history].sort((a,b)=>a.date.localeCompare(b.date)).map(x=>[x.date,x])).values()];
+  if(ordered.length<2)return {xirr:null,twr:null};
+  const first=ordered[0],last=ordered.at(-1),relevant=flows.filter(f=>f.date>first.date&&f.date<=last.date);
+  const byDate=new Map();
+  for(const f of relevant)byDate.set(f.date,(byDate.get(f.date)||0)+investmentFlow(f));
+  const cash=[{date:first.date,amount:-first.total},...relevant.map(f=>({date:f.date,amount:-investmentFlow(f)})),{date:last.date,amount:last.total}];
+  const time=d=>(Date.parse(d)-Date.parse(first.date))/(365*86400000);
+  const npv=r=>cash.reduce((v,f)=>v+f.amount/Math.pow(1+r,time(f.date)),0);
+  let xirr=null;
+  if(cash.some(f=>f.amount<0)&&cash.some(f=>f.amount>0)&&time(last.date)>0){
+    const roots=[];let left=-.9999,fl=npv(left);
+    for(let i=1;i<=180;i++){
+      const right=Math.exp(Math.log(.0001)+i/180*Math.log(1000000))-1,fr=npv(right);
+      if(Number.isFinite(fl)&&Number.isFinite(fr)&&(fl===0||fr===0||fl*fr<0)){
+        let a=left,b=right,fa=fl;for(let j=0;j<70;j++){const m=(a+b)/2,fm=npv(m);if(fa*fm<=0)b=m;else{a=m;fa=fm;}}
+        const root=(a+b)/2;if(!roots.some(r=>Math.abs(r-root)<1e-5))roots.push(root);
+      }left=right;fl=fr;
+    }
+    if(roots.length===1)xirr=roots[0]*100;
+  }
+  const dates=new Set(ordered.map(x=>x.date));let twr=null;
+  if([...byDate.keys()].every(d=>dates.has(d))){
+    let product=1,valid=true;
+    for(let i=1;i<ordered.length;i++){
+      const previous=ordered[i-1].total,end=ordered[i].total-(byDate.get(ordered[i].date)||0);
+      if(previous<=0||end<0){valid=false;break;}product*=end/previous;
+    }
+    if(valid)twr=(product-1)*100;
+  }
+  return {xirr,twr};
+}
 function normalizeInvestmentRecord(value, fallbackId = '') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const date = safeDateId(value.date),
     accountId = /^[A-Za-z0-9_-]{1,128}$/.test(String(value.accountId || '')) ? String(value.accountId) : '';
-  if (!date || !accountId || value.contributionType !== 'Your contribution') return null;
+  if (!date || !accountId || !investmentFlowTypes.includes(value.contributionType)) return null;
   const entry = {
     id: safeId(value.id || fallbackId, 'investment'),
     accountId,
     date,
     amount: safeNumber(value.amount, 0),
-    contributionType: 'Your contribution',
+    contributionType: value.contributionType,
     description: safeText(value.description, 300),
     createdAt: safeDateTime(value.createdAt),
   };
@@ -645,7 +680,7 @@ function renderCore() {
   yearTimeline.innerHTML = years
     .map(itemYear => {
       const group = data.months.filter(x => x.id.startsWith(itemYear)),
-        totalSaved = Math.round(group.reduce((sum, x) => sum + total(x).saved, 0));
+        totalSaved = Math.round(group.filter(x=>monthHasData(x)&&x.id<currentMonthKey()).reduce((sum, x) => sum + total(x).saved, 0));
       return `<button class="${itemYear === selectedYear ? 'selected' : ''}" data-year-tab="${itemYear}"><strong>${itemYear}</strong><span>Total saved ${money(totalSaved)}</span></button>`;
     })
     .join('');
@@ -723,6 +758,7 @@ let latestLocalSettingsUpdate = 0,
   latestLocalInvestmentSettingsUpdate = 0,
   latestLocalFinanceNotesUpdate = 0,
   lastSavedFinanceNotes = financeNotesValues(data.settings);
+let generalSettingsBaseline = null;
 const settingsTimestamp = value => {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : Date.parse(value) || 0;
@@ -753,7 +789,13 @@ async function syncSettings() {
     ...generalSettings
   } = data.settings;
   try {
-    if(financialReady)return queueRecord('budget','settings',{settings:generalSettings,updatedAt:latestLocalSettingsUpdate},true);
+    if(financialReady){
+      const prior=generalSettingsBaseline;
+      const changes=Object.fromEntries(Object.entries(generalSettings).filter(([k,v])=>!prior||JSON.stringify(prior[k])!==JSON.stringify(v)));
+      if(!Object.keys(changes).length)return true;
+      generalSettingsBaseline=JSON.parse(JSON.stringify(generalSettings));
+      return queueRecord('budget','settings',{settings:changes,updatedAt:latestLocalSettingsUpdate},true);
+    }
     await firebaseClient.setDoc(
       firebaseClient.doc(firebaseClient.db, ...firebasePath('budget'), 'settings'),
       { settings: generalSettings, updatedAt: latestLocalSettingsUpdate },
@@ -880,7 +922,7 @@ function financialQueueSave(){
 function financialStatus(){
   const el=document.getElementById('financialSyncStatus');
   if(!el)return;
-  el.textContent=financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':financialReady?'All financial changes synced':'Connecting…';
+  el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':financialReady&&firebaseMonthsConfirmed&&firebaseEntriesConfirmed?'All financial changes synced':'Connecting…';
 }
 function enqueueFinancial(op){
   if(!financialOwner())return Promise.resolve(false);
@@ -1187,6 +1229,8 @@ function subscribeFirebase() {
             ...remoteGeneralSettings,
             investmentAccounts: data.settings.investmentAccounts,
           });
+          const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=data.settings;
+          generalSettingsBaseline=JSON.parse(JSON.stringify(general));
         }
       }
       firebaseSettingsReady = !snapshot.metadata.fromCache;
@@ -1384,6 +1428,7 @@ function clearPrivateLocalData() {
 }
 async function onFirebaseUser(user) {
   financialReady=false;
+  generalSettingsBaseline=null;
   firebaseUser = user;
   firebaseTodosConfirmed = false;
   firebaseTodosListenerFailed = false;
@@ -1917,9 +1962,17 @@ const chartTooltip = document.createElement('div');
 chartTooltip.className = 'chart-tooltip';
 document.body.append(chartTooltip);
 function hideChartTooltip() {
+  document.querySelectorAll('.finance-crosshair').forEach(el=>el.remove());
   chartTooltip.classList.remove('visible');
 }
 function showChartTooltip(point, event) {
+  const svg=point.closest('svg'),cx=Number(point.getAttribute('cx')),cy=Number(point.getAttribute('cy'));
+  if(svg&&Number.isFinite(cx)&&Number.isFinite(cy)){
+    let cross=svg.querySelector('.finance-crosshair');
+    if(!cross){cross=document.createElementNS('http://www.w3.org/2000/svg','g');cross.setAttribute('class','finance-crosshair');cross.setAttribute('pointer-events','none');svg.append(cross);}
+    const view=svg.viewBox.baseVal;
+    cross.innerHTML='<line x1="'+cx+'" x2="'+cx+'" y1="18" y2="'+(view.height-42)+'" stroke="currentColor" stroke-opacity=".38" stroke-dasharray="3 3"/><circle cx="'+cx+'" cy="'+cy+'" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>';
+  }
   const { chartLabel, chartValue, chartAverage } = point.dataset;
   chartTooltip.innerHTML = `<b>${escapeHtml(chartLabel)}</b><span>${escapeHtml(chartValue)}</span>${chartAverage ? `<span>3-month average: ${escapeHtml(chartAverage)}</span>` : ''}`;
   const gap = 14,
@@ -1932,9 +1985,13 @@ function showChartTooltip(point, event) {
   chartTooltip.classList.add('visible');
 }
 document.addEventListener('pointermove', event => {
-  const point = event.target.closest?.('.chart-point');
-  if (point) showChartTooltip(point, event);
-  else hideChartTooltip();
+  const svg=event.target.closest?.('.chart-svg');
+  if(!svg){hideChartTooltip();return;}
+  const points=[...svg.querySelectorAll('.chart-point')],matrix=svg.getScreenCTM();
+  if(!points.length||!matrix){hideChartTooltip();return;}
+  const pos=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+  const point=points.reduce((best,p)=>Math.abs(Number(p.getAttribute('cx'))-pos.x)<Math.abs(Number(best.getAttribute('cx'))-pos.x)?p:best,points[0]);
+  showChartTooltip(point,event);
 });
 document.addEventListener('pointerleave', hideChartTooltip);
 function renderMonthlyTimeline() {
@@ -1953,7 +2010,7 @@ function renderMonthlyTimeline() {
           yearNumber === thisYear
             ? months.filter(month => Number(month.id.slice(5, 7)) < today.getMonth() + 1)
             : months,
-        totalSaved = Math.round(included.reduce((sum, month) => sum + total(month).saved, 0)),
+        totalSaved = Math.round(included.filter(monthHasData).reduce((sum, month) => sum + total(month).saved, 0)),
         subline =
           yearNumber > thisYear
             ? ''
@@ -2457,6 +2514,7 @@ document.addEventListener('click', event => {
     data.entries = data.entries.filter(item => item.id !== entry.id);
     save();
     deleteCloudExpense(entry.id);
+    offerFinanceUndo('Expense deleted',()=>{if(data.entries.some(x=>x.id===entry.id))return;const m=data.months.find(x=>x.id===entry.month);if(!m)return;data.entries.unshift(entry);m[entry.type.toLowerCase()]=round(m[entry.type.toLowerCase()]+entry.final);save();queueLedger('expenses',entry);render();});
     collapseThenRender(remove.closest('.history-row'));
   }
 });
@@ -2623,6 +2681,27 @@ function offerBackupShare(file, download) {
   };
   dialog.showModal();
 }
+function mergeRestoredLedger(remote,incoming){
+  const merge=(a,b)=>[...new Map([...a,...b].map(x=>[x.id,{...x}])).values()];
+  const entries=merge(remote.entries,incoming.entries),extraIncome=merge(remote.extraIncome,incoming.extraIncome);
+  const aggregate=(expenses,income)=>{
+    const map=new Map();
+    for(const [rows,kind] of [[expenses,'expenses'],[income,'extraIncome']])for(const row of rows){
+      const c=ledgerContribution(row,kind);if(!map.has(c.month))map.set(c.month,{});
+      const m=map.get(c.month);m[c.field]=(m[c.field]||0)+c.cents;
+    }return map;
+  };
+  const old=aggregate(remote.entries,remote.extraIncome),backup=aggregate(incoming.entries,incoming.extraIncome),combined=aggregate(entries,extraIncome);
+  const inIds=new Set(incoming.months.map(m=>m.id));
+  const months=merge(remote.months,incoming.months);
+  const known=new Set(months.map(m=>m.id));
+  for(const id of combined.keys())if(!known.has(id))months.push(freshMonth(id));
+  for(const m of months){
+    const base=(inIds.has(m.id)?backup:old).get(m.id)||{},next=combined.get(m.id)||{};
+    for(const k of ['spending','groceries','water','electricity','gas'])m[k]=round(num(m[k])+((next[k]||0)-(base[k]||0))/100);
+  }
+  return {months,entries,extraIncome};
+}
 async function restoreBackup(event) {
   const file=event.target.files?.[0];event.target.value='';
   if(!file)return;
@@ -2656,17 +2735,27 @@ async function restoreBackup(event) {
     restoringFinance=true;stopFirebaseListeners();
     const fb=firebaseClient,uid=firebaseUser.uid;
     const mapping={months:'months',entries:'expenses',extraIncome:'extraIncome',todos:'todos',investments:'investments',investmentBalances:'investmentBalances',accounts:'accounts'};
-    const operations=[];
+    const operations=[],remoteData={};
     for(const domain of domains){
       const collection=mapping[domain],ref=fb.collection(fb.db,'users',uid,collection);
       const snap=await fb.getDocs(ref);
       if(snap.metadata.fromCache)throw Error('Cloud data not confirmed');
       const records=new Map(snap.docs.filter(doc=>domain!=='todos'||isEstuaryTodoId(doc.id)).map(doc=>[doc.id,doc.data()]));
+      remoteData[domain]=[...records.values()];
       for(const item of incoming[domain]){
-        operations.push({id:item.id,collection,value:domain==='todos'?{...item,pendingSync:false}:item});
+        const value=domain==='todos'?{...item,pendingSync:false}:item;
+        if(JSON.stringify(records.get(item.id))!==JSON.stringify(value))operations.push({id:item.id,collection,value});
         records.delete(item.id);
       }
       if(replace)for(const id of records.keys())operations.push({id,collection,value:null});
+    }
+    if(!replace){
+      const merged=mergeRestoredLedger(normalizeAppData({...remoteData,settings:incoming.settings}),incoming);
+      const oldOps=operations.filter(op=>op.collection!=='months');
+      operations.length=0;operations.push(...oldOps);
+      const remoteMonths=new Map(remoteData.months.map(m=>[m.id,m]));
+      for(const month of merged.months)if(JSON.stringify(remoteMonths.get(month.id))!==JSON.stringify(month))operations.push({collection:'months',id:month.id,value:month});
+      incoming.months=merged.months;
     }
     const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=incoming.settings;
     const timestamp=Date.now();
@@ -3969,10 +4058,10 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     const year = Number(latest.id.slice(0, 4));
     const cutoff = latest.id.slice(5);
     const savedToDate = data.months
-      .filter(month => month.id.startsWith(`${year}-`) && month.id.slice(5) <= cutoff)
+      .filter(month => monthHasData(month)&&month.id.startsWith(`${year}-`) && month.id.slice(5) <= cutoff)
       .reduce((sum, month) => sum + total(month).saved, 0);
     const savedLastYear = data.months
-      .filter(month => month.id.startsWith(`${year - 1}-`) && month.id.slice(5) <= cutoff)
+      .filter(month => monthHasData(month)&&month.id.startsWith(`${year - 1}-`) && month.id.slice(5) <= cutoff)
       .reduce((sum, month) => sum + total(month).saved, 0);
     if (savedLastYear || savedToDate) {
       const difference = round(savedToDate - savedLastYear);
@@ -4726,6 +4815,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     data.extraIncome = data.extraIncome.filter(item => item.id !== entry.id);
     save();
     deleteCloudExtraIncome(entry);
+    offerFinanceUndo('Extra income deleted',()=>{if(data.extraIncome.some(x=>x.id===entry.id))return;const m=data.months.find(x=>x.id===entry.month);if(!m)return;data.extraIncome.unshift(entry);m.spending=round(m.spending-entry.amount);save();queueLedger('extraIncome',entry);render();});
     collapseThenRender(button.closest('.history-row'));
   });
   document.addEventListener('click', event => {
@@ -4806,32 +4896,14 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       numeric = Number(year);
     return numeric < current ? 12 : numeric > current ? 0 : now.getMonth() + 1;
   };
-  const accountYearContribution = (account, year) =>
-    isSavings(account)
-      ? 0
-      : is401k(account)
-        ? round((num(account.yearlyContribution) / 12) * inferred401kMonths(year))
-        : round(
-            contributions()
-              .filter(entry => entry.accountId === account.id && entry.date.startsWith(year))
-              .reduce((sum, entry) => sum + entry.amount, 0),
-          );
-  const contributionPoints = (account, year) =>
-    Array.from({ length: 12 }, (_, index) => {
-      const month = `${year}-${String(index + 1).padStart(2, '0')}`,
-        available = !is401k(account) || index < inferred401kMonths(year),
-        value =
-          is401k(account) && available
-            ? round(num(account.yearlyContribution) / 12)
-            : is401k(account)
-              ? 0
-              : round(
-                  contributions()
-                    .filter(entry => entry.accountId === account.id && entry.date.startsWith(month))
-                    .reduce((sum, entry) => sum + entry.amount, 0),
-                );
-      return { label: `${monthLabels[index].slice(0, 3)} ${year}`, value };
-    });
+  const actualContributions=(account,year)=>contributions().filter(e=>e.accountId===account.id&&e.date.startsWith(year));
+  const estimated401k=(account,year)=>is401k(account)&&!actualContributions(account,year).length;
+  const accountYearContribution=(account,year)=>isSavings(account)?0:estimated401k(account,year)?round(num(account.yearlyContribution)/12*inferred401kMonths(year)):round(actualContributions(account,year).reduce((n,e)=>n+e.amount,0));
+  const contributionPoints=(account,year)=>Array.from({length:12},(_,index)=>{
+    const month=year+'-'+String(index+1).padStart(2,'0');
+    const value=estimated401k(account,year)?(index<inferred401kMonths(year)?round(num(account.yearlyContribution)/12):0):round(actualContributions(account,year).filter(e=>e.date.startsWith(month)).reduce((n,e)=>n+e.amount,0));
+    return {label:monthLabels[index].slice(0,3)+' '+year,value};
+  });
   const balancePoints = account => {
     const monthly = new Map();
     balances(account.id).forEach(entry => monthly.set(entry.date.slice(0, 7), entry));
@@ -4849,38 +4921,22 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     Number(from.slice(5, 7));
   // Market gain for the year: the change in balance minus your own contributions over the same span.
   // Measured from the last balance before 1 January, or the first one this year when there is none.
-  const accountGain = (account, year) => {
-    if (isSavings(account)) return null;
-    const history = balances(account.id),
-      latest = history.at(-1),
-      start = `${year}-01-01`,
-      baseline = history.findLast(entry => entry.date < start) || history.find(entry => entry.date >= start);
-    if (!latest || !baseline || baseline === latest) return null;
-    const added = is401k(account)
-      ? round((num(account.yearlyContribution) / 12) * monthsBetween(baseline.date, latest.date))
-      : round(
-          contributions()
-            .filter(
-              entry =>
-                entry.accountId === account.id && entry.date > baseline.date && entry.date <= latest.date,
-            )
-            .reduce((sum, entry) => sum + entry.amount, 0),
-        );
-    const gain = round(num(latest.total) - num(baseline.total) - added),
-      invested = num(baseline.total) + added,
-      fromYearEnd = baseline.date < start && baseline.date >= `${Number(year) - 1}-12-01`;
-    return {
-      gain,
-      percent: invested > 0 ? (gain / invested) * 100 : null,
-      label: fromYearEnd
-        ? 'Market gain this year'
-        : `Market gain since ${new Date(`${baseline.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
-    };
+  const accountGain=(account,year)=>{
+    if(isSavings(account))return null;
+    const history=balances(account.id),start=year+'-01-01',end=year+'-12-31',latest=history.findLast(e=>e.date<=end),baseline=history.findLast(e=>e.date<start)||history.find(e=>e.date>=start&&e.date<=end);
+    if(!latest||!baseline||baseline===latest)return null;
+    const period=history.filter(e=>e.date>=baseline.date&&e.date<=latest.date);
+    const flows=data.investments.filter(e=>e.accountId===account.id&&e.date>baseline.date&&e.date<=latest.date);
+    const estimated=estimated401k(account,year);
+    const netFlow=round(flows.reduce((sum,e)=>sum+investmentFlow(e),0)+(estimated?num(account.yearlyContribution)/12*monthsBetween(baseline.date,latest.date):0));
+    const gain=round(latest.total-baseline.total-netFlow);
+    const returns=estimated?{xirr:null,twr:null}:investmentReturns(period,flows);
+    return {gain,percent:null,...returns,estimated,from:baseline.date,to:latest.date,label:(estimated?'Estimated market gain':'Market gain')+' · '+baseline.date+' to '+latest.date};
   };
   const signedMoney = value => `${value < 0 ? '−' : '+'}${money(Math.abs(value))}`;
   const gainStat = result =>
     result
-      ? `<span class="investment-account-stat gain"><span>${result.label}</span><strong class="${result.gain < 0 ? 'bad' : 'good'}">${signedMoney(result.gain)}${result.percent === null ? '' : `<small>${result.percent < 0 ? '−' : '+'}${Math.abs(result.percent).toFixed(1)}%</small>`}</strong></span>`
+      ? `<span class="investment-account-stat gain"><span>${result.label}</span><strong class="${result.gain < 0 ? 'bad' : 'good'}">${signedMoney(result.gain)}${result.xirr==null?'':`<small>Annualized XIRR ${result.xirr.toFixed(1)}%</small>`}${result.twr==null?'':`<small>Period TWR ${result.twr.toFixed(1)}%</small>`}</strong></span>`
       : '';
   const axisMoney = value => {
     const absolute = Math.abs(value),
@@ -4959,8 +5015,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       .querySelectorAll('[data-investment-account]')
       .forEach(button => button.classList.toggle('selected', button.dataset.investmentAccount === id));
   };
-  const eligibleContributionAccounts = () =>
-    activeAccounts().filter(account => !is401k(account) && !isSavings(account));
+  const eligibleContributionAccounts = () => activeAccounts().filter(account => !isSavings(account));
   const renderAccountOptions = () => {
     const host = document.getElementById('investmentAccountOptions'),
       eligible = eligibleContributionAccounts();
@@ -4983,6 +5038,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     amountInput.value = entry ? round(entry.amount) : '';
     dateInput.value = entry?.date || localToday();
     descriptionInput.value = entry?.description || '';
+    document.getElementById('investmentFlowType').value=entry?.contributionType||'Your contribution';
     selectInvestmentAccount(entry?.accountId || eligible[0]?.id || '');
     dialogTitle.textContent = entry ? 'Edit investment' : 'Add investment';
     saveButton.textContent = entry ? 'Save changes' : 'Add investment';
@@ -5050,7 +5106,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       measured = gains.filter(Boolean),
       totalGain = round(measured.reduce((sum, result) => sum + result.gain, 0)),
       gainSummary = measured.length
-        ? `<p class="investment-gain-summary">${new Set(measured.map(result => result.label)).size === 1 ? measured[0].label : 'Market gain'} <b class="${totalGain < 0 ? 'bad' : 'good'}">${signedMoney(totalGain)}</b></p>`
+        ? `<p class="investment-gain-summary">${new Set(measured.map(result => result.label)).size === 1 ? measured[0].label : 'Market gain (different periods)'} <b class="${totalGain < 0 ? 'bad' : 'good'}">${signedMoney(totalGain)}</b></p>`
         : '';
     summary.innerHTML =
       pieCard(
@@ -5078,7 +5134,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
               color = colorAt(index),
               secondaryStats =
                 goal > 0
-                  ? `<span class="investment-account-stat"><span>Added this year</span><strong>${money(yearContribution)}</strong></span><span class="investment-account-stat"><span>${is401k(account) ? 'Yearly contribution' : 'Yearly goal'}</span><strong>${money(goal)}</strong></span>`
+                  ? `<span class="investment-account-stat"><span>${estimated401k(account,year)?'Estimated added this year':'Added this year'}</span><strong>${money(yearContribution)}</strong></span><span class="investment-account-stat"><span>${is401k(account) ? 'Yearly contribution' : 'Yearly goal'}</span><strong>${money(goal)}</strong></span>`
                   : '';
             if (isSavings(account))
               return `<article class="investment-account-card investment-savings-card"><div class="investment-account-info"><div class="investment-account-heading"><h3>${escapeHtml(account.name)}</h3><span class="investment-account-type">${escapeHtml(account.type)}</span></div><div class="investment-account-stats"><span class="investment-account-stat balance"><span>Current balance</span><strong>${money(currentTotal)}</strong></span></div></div></article>`;
@@ -5086,7 +5142,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
           })
           .join('')
       : '<div class="chart-empty">Add an investment account in Investment Settings.</div>';
-    const sorted = [...contributions()].sort(
+    const sorted = [...data.investments].sort(
       (a, b) =>
         String(b.date).localeCompare(String(a.date)) ||
         String(b.createdAt).localeCompare(String(a.createdAt)),
@@ -5101,7 +5157,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
                 day: 'numeric',
                 year: 'numeric',
               });
-            return `<article class="history-entry investment-entry"><span class="history-date"><b>${date}</b><time>Your contribution</time></span><span class="history-kind"><b>${escapeHtml(account?.name || 'Archived account')}</b><span>${escapeHtml(account?.type || 'Account')}</span></span><b class="history-final">${money(entry.amount)}</b><div class="history-actions"><button type="button" class="history-icon-button" data-edit-investment="${entry.id}" aria-label="Edit investment">${editIcon}</button><button type="button" class="history-icon-button history-delete" data-delete-investment="${entry.id}" aria-label="Delete investment">${deleteIcon}</button></div>${entry.description ? `<p class="history-comment">${escapeHtml(entry.description)}</p>` : ''}</article>`;
+            return `<article class="history-entry investment-entry"><span class="history-date"><b>${date}</b><time>${escapeHtml(entry.contributionType)}</time></span><span class="history-kind"><b>${escapeHtml(account?.name || 'Archived account')}</b><span>${escapeHtml(account?.type || 'Account')}</span></span><b class="history-final">${money(entry.amount)}</b><div class="history-actions"><button type="button" class="history-icon-button" data-edit-investment="${entry.id}" aria-label="Edit investment">${editIcon}</button><button type="button" class="history-icon-button history-delete" data-delete-investment="${entry.id}" aria-label="Delete investment">${deleteIcon}</button></div>${entry.description ? `<p class="history-comment">${escapeHtml(entry.description)}</p>` : ''}</article>`;
           })
           .join('')
       : '<div class="chart-empty">Investments you add will appear here.</div>';
@@ -5146,7 +5202,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
         accountId: accountInput.value,
         date: dateInput.value,
         amount: num(amountInput.value),
-        contributionType: 'Your contribution',
+        contributionType: document.getElementById('investmentFlowType').value,
         description: descriptionInput.value.trim(),
         createdAt: existing?.createdAt || new Date().toISOString(),
         updatedAt: existing ? new Date().toISOString() : undefined,
@@ -5169,6 +5225,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       data.investments = data.investments.filter(item => item.id !== entry.id);
       save();
       deleteCloudInvestment(entry.id);
+      offerFinanceUndo('Investment deleted',()=>{if(data.investments.some(x=>x.id===entry.id))return;data.investments.unshift(entry);save();syncInvestmentRecord(entry);render();});
       render();
     }
   });
@@ -5532,7 +5589,7 @@ function travelYearTotal(year, throughMonth = '12') {
     );
     const savedToDate = thisYear.reduce((sum, month) => sum + total(month).saved, 0);
     const savedLastYear = data.months
-      .filter(month => month.id.startsWith(`${year - 1}-`) && month.id.slice(5) <= cutoff)
+      .filter(month => monthHasData(month)&&month.id.startsWith(`${year - 1}-`) && month.id.slice(5) <= cutoff)
       .reduce((sum, month) => sum + total(month).saved, 0);
     const savedDifference = round(savedToDate - savedLastYear);
     if (savedDifference)
@@ -6013,7 +6070,7 @@ function renderFinancialPlanning(){
   (plans.length?plans.map(r=>'<div class="finance-plan-row"><div class="finance-list-row"><div><b>'+escapeHtml(r.name)+'</b><small>'+r.date+(r.completed?' · Completed':'')+'</small></div><strong>'+money(r.target)+'</strong><button class="button ghost" data-plan-action="plan" data-id="'+r.id+'">Edit</button><button class="button ghost" data-plan-action="deletePlan" data-id="'+r.id+'">×</button></div><progress max="'+Math.max(1,r.target)+'" value="'+Math.min(r.target,r.allocated)+'"></progress><p class="small">'+money(r.allocated)+' allocated · '+money(Math.max(0,r.target-r.allocated))+' remaining</p></div>').join(''):'<p class="small">Add future travel, purchases or other major expenses.</p>')+'</article>'+
   '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">DATA INTEGRITY</p><h2>Reconciliation</h2><p class="small">Differences can be legitimate legacy totals. Nothing is corrected automatically.</p></div><button class="button ghost" data-plan-action="auditMonth">Month status</button></div>'+
   (rows.length?rows.slice(0,30).map(r=>'<div class="finance-list-row"><div><b>'+escapeHtml(r.month.label)+'</b><small>Spending difference '+money(r.spending)+' · Groceries '+money(r.groceries)+(r.duplicate?' · Possible duplicate':'')+(r.adjustment?' · '+escapeHtml(r.adjustment):'')+'</small></div><button class="button ghost" data-plan-action="auditMonth" data-id="'+r.month.id+'">Review</button></div>').join(''):'<p class="small">No spending or grocery discrepancies detected.</p>')+'<p class="small">Showing up to 30 recent discrepancies. Use Month status to review any month.</p></article>'+
-  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PRIVATE HISTORICAL DATA</p><h2>Historical travel totals</h2><p class="small">Annual amounts from before detailed category tracking. Stored in your private budget, not source code.</p></div><button class="button ghost" data-plan-action="travel">+ Add year</button></div>'+Object.entries(data.settings.historicTravel||{}).sort().map(([year,r])=>'<div class="finance-list-row"><span>'+year+' · '+r.months+' months</span><strong>'+money(r.total)+'</strong><button class="button ghost" data-plan-action="travel" data-id="'+year+'">Edit</button></div>').join('')+'</article></div>';
+  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">PRIVATE HISTORICAL DATA</p><h2>Historical travel totals</h2><p class="small">Annual amounts from before detailed category tracking. Stored in your private budget, not source code.</p></div><button class="button ghost" data-plan-action="travel">+ Add year</button></div><button class="button ghost" data-plan-action="importTravel">Import private historical travel file</button>'+Object.entries(data.settings.historicTravel||{}).sort().map(([year,r])=>'<div class="finance-list-row"><span>'+year+' · '+r.months+' months</span><strong>'+money(r.total)+'</strong><button class="button ghost" data-plan-action="travel" data-id="'+year+'">Edit</button></div>').join('')+'</article></div>';
   if(displayMode)applyDisplayMode();
 }
 function initializeFinancialPlanning(){
@@ -6039,6 +6096,9 @@ function initializeFinancialPlanning(){
       let c=p.projection||{starting:latestPortfolioTotal(),monthly:0,annual:5,inflation:2.5,years:20,includePlans:true};
       if(action==='projectionActual'){const months=data.months.filter(m=>m.id<currentMonthKey()&&monthHasData(m)).slice(-12);c={...c,starting:latestPortfolioTotal(),monthly:Math.max(0,months.length?round(months.reduce((n,m)=>n+total(m).saved,0)/months.length):0)};}
       financeEditDialog('Projection assumptions',financeField('Starting portfolio','starting',c.starting,'number','min="0" step=".01" required')+financeField('Monthly contribution','monthly',c.monthly,'number','min="0" step=".01" required')+financeField('Annual return (%)','annual',c.annual,'number','min="-20" max="30" step=".1" required')+financeField('Inflation (%)','inflation',c.inflation,'number','min="0" max="15" step=".1" required')+financeField('Years','years',c.years,'number','min="1" max="60" required')+'<label><input type="checkbox" name="includePlans" '+(c.includePlans?'checked':'')+'> Include planned expenses</label>',v=>{p.projection={starting:num(v.starting),monthly:num(v.monthly),annual:num(v.annual),inflation:num(v.inflation),years:Number(v.years),includePlans:v.includePlans==='on'};});
+    }else if(action==='importTravel'){
+      const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+      input.onchange=async()=>{try{if(!financialOwner())return;const file=input.files[0];if(!file||file.size>100000)return;const imported=JSON.parse(await file.text());if(imported.format!=='estuary-historical-travel'||!imported.historicTravel)throw Error('Invalid private travel file');const clean=normalizeSettings({historicTravel:imported.historicTravel}).historicTravel;if(!Object.keys(clean).length)throw Error('No valid years');if(!confirm('Import '+Object.keys(clean).length+' historical travel totals into your private budget?'))return;data.settings.historicTravel={...data.settings.historicTravel,...clean};persistPlanning();}catch(error){alert(error.message);}};input.click();
     }else if(action==='travel'){
       const year=id||String(new Date().getFullYear()),r=data.settings.historicTravel[year]||{total:0,months:12};
       financeEditDialog('Historical travel',financeField('Year','year',year,'number','min="1900" max="2199" required')+financeField('Annual total','total',r.total,'number','min="0" step=".01" required')+financeField('Months covered','months',r.months,'number','min="1" max="12" required'),v=>{data.settings.historicTravel[v.year]={total:num(v.total),months:Number(v.months)};});
@@ -6051,3 +6111,39 @@ function initializeFinancialPlanning(){
   afterRender(()=>{financialStatus();renderFinancialPlanning();});
 }
 initializeFinancialPlanning();
+
+let financeUndoTimer=0,financeUndoAction=null;
+function offerFinanceUndo(label,action){
+  const toast=document.getElementById('financeUndo');if(!toast)return;
+  clearTimeout(financeUndoTimer);financeUndoAction=action;
+  toast.querySelector('span').textContent=label;toast.classList.remove('hidden');
+  financeUndoTimer=setTimeout(()=>{toast.classList.add('hidden');financeUndoAction=null;},12000);
+}
+document.getElementById('financeUndoButton')?.addEventListener('click',()=>{
+  const action=financeUndoAction;financeUndoAction=null;clearTimeout(financeUndoTimer);
+  document.getElementById('financeUndo').classList.add('hidden');if(financialOwner()&&action)action();
+});
+const overviewVisibilityKey='estuary-overview-visibility';
+let overviewVisibility={};
+try{overviewVisibility=JSON.parse(localStorage.getItem(overviewVisibilityKey)||'{}')||{};}catch(e){}
+function customizeOverview(){
+  const controls=document.getElementById('overviewCustomize');if(!controls)return;
+  const options=[['metrics','Summary metrics'],['utility','Utility alerts'],['insights','Insights'],['bills','Bills chart'],['food','Food chart'],['spending','Spending chart'],['savings','Savings chart'],['categories','Category chart']];
+  controls.innerHTML='<summary>Customize Overview</summary><div class="overview-visibility-grid">'+options.map(([id,label])=>'<label><input type="checkbox" data-overview-option="'+id+'" '+(overviewVisibility[id]!==false?'checked':'')+'> '+label+'</label>').join('')+'</div>';
+  controls.addEventListener('change',e=>{const key=e.target.dataset.overviewOption;if(!key)return;overviewVisibility[key]=e.target.checked;localStorage.setItem(overviewVisibilityKey,JSON.stringify(overviewVisibility));applyOverviewVisibility();});
+}
+function applyOverviewVisibility(){
+  const ov=document.getElementById('overview');if(!ov)return;
+  const groups=[['metrics','#metrics'],['utility','#utilityAlert'],['insights','.overview-insights,.overview-insight-host']];
+  groups.forEach(([key,selector])=>ov.querySelectorAll(selector).forEach(el=>el.classList.toggle('overview-user-hidden',overviewVisibility[key]===false)));
+  ov.querySelectorAll('#chartArea .chart-card').forEach(el=>{const heading=el.querySelector('h3')?.textContent.trim().toLowerCase()||'';const key=heading.includes('category')?'categories':heading.includes('bill')?'bills':heading.includes('food')?'food':heading.includes('spending')?'spending':heading.includes('saving')?'savings':'';if(key)el.classList.toggle('overview-user-hidden',overviewVisibility[key]===false);});
+}
+function renderFinanceLoading(){
+  const el=document.getElementById('financeSkeleton');if(!el)return;
+  const show=financialOwner()&&!firebaseMonthsConfirmed&&!data.months.some(monthHasData);
+  el.classList.toggle('hidden',!show);
+  document.getElementById('overview').classList.toggle('finance-is-loading',show);
+}
+customizeOverview();
+afterRender(()=>{applyOverviewVisibility();renderFinanceLoading();});
+document.addEventListener('click',e=>{if(e.target.closest('.nav-tab,.chart-tabs,[data-bill-series],[data-spending-series]'))requestAnimationFrame(applyOverviewVisibility);});
