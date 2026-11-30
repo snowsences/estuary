@@ -28,7 +28,7 @@ test('emulator maintenance freeze, interrupted large restore, rollback and final
   await assertFails(setDoc(probe,{id:'fixture-0000',final:123}));
   await assertFails(setDoc(reference(user,'months','2026-01'),{spending:100}));
   await assertFails(deleteDoc(reference(user,'restoreControl','active')));
-  const execute=async rollback=>env.withSecurityRulesDisabled(async context=>{
+  const execute=async rollback=>{let checkpoint;await env.withSecurityRulesDisabled(async context=>{
    const db=context.firestore(),lock=reference(db,'restoreControl','active');
    const adapter={maintenanceEnforced:true,transaction:fn=>runTransaction(db,tx=>fn({
     readCheckpoint:async()=>{const s=await tx.get(lock);return s.exists()?s.data():null;},
@@ -36,8 +36,8 @@ test('emulator maintenance freeze, interrupted large restore, rollback and final
     write:async(d,id,v)=>{const r=reference(db,d,id);if(v===null)tx.delete(r);else tx.set(r,v);},
     writeCheckpoint:async v=>tx.set(lock,v)
    }))};
-   return J.step(plan,adapter,{rollback});
-  });
+   checkpoint=await J.step(plan,adapter,{rollback});
+  });return checkpoint;};
   assert.equal((await execute(false)).cursor,200);
   // A new maintenance context simulates interruption/restart; checkpoint is in Firestore.
   assert.equal((await execute(false)).cursor,400);
