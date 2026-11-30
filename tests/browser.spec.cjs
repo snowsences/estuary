@@ -31,8 +31,10 @@ test.beforeEach(async({context,page})=>{
 test('encrypted migration, navigation and reload preserve records',async({page})=>{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('/');
+ await expect(page).toHaveTitle(/Estuary/);
+ await expect.poll(()=>page.evaluate(()=>Boolean(window.EstuaryStore))).toBe(true);
  await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
- await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore?.current?.data?.entries?.length)).toBe(1);
  expect(await page.evaluate(()=>localStorage.getItem('estuary-v1'))).toBeNull();
  await page.locator('.nav-tab[data-tab="history"]').click();
  await expect(page.getByText('Synthetic fixture',{exact:true})).toBeVisible();
@@ -43,7 +45,7 @@ test('encrypted migration, navigation and reload preserve records',async({page})
  await page.locator('.finance-scenario-dialog').getByRole('button',{name:'Cancel'}).click();
  await page.reload();
  await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
- await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore?.current?.data?.entries?.length)).toBe(1);
  expect(errors).toEqual([]);
 });
 test('another tab is blocked without changing the first tab ledger',async({page,context})=>{
@@ -51,6 +53,6 @@ test('another tab is blocked without changing the first tab ledger',async({page,
  const second=await context.newPage();await second.goto('/');
  await expect(second.locator('body')).toHaveClass(/auth-locked/);
  await expect(second.getByText(/already open in another tab/)).toBeVisible();
- await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore?.current?.data?.entries?.length)).toBe(1);
  await second.close();
 });
