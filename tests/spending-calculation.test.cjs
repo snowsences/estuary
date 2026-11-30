@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const app = fs.readFileSync(`${__dirname}/../app.js`, 'utf8');
 const functions = app.slice(app.indexOf('function spendingBreakdown('), app.indexOf('function renderSpendingCalculation('));
 const context = vm.createContext({
+  EstuaryLedger:require('../core/ledger.js'),
   num: x => Number.isFinite(Number(x)) ? Math.round(Number(x) * 100) / 100 : 0,
   money: n => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
   escapeHtml: x => String(x).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),

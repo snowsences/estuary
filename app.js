@@ -208,40 +208,7 @@ function normalizeTodoRecord(value, fallbackId = '') {
   return normalizeTodoValue(value, fallbackId);
 }
 const investmentFlowTypes=['Your contribution','Employer contribution','Withdrawal','Transfer in','Transfer out'];
-function investmentFlow(entry){return ['Withdrawal','Transfer out'].includes(entry.contributionType)?-entry.amount:entry.amount;}
-function investmentReturns(history,flows){
-  if(history.length<2)return {xirr:null,twr:null};
-  const ordered=[...new Map([...history].sort((a,b)=>a.date.localeCompare(b.date)).map(x=>[x.date,x])).values()];
-  if(ordered.length<2)return {xirr:null,twr:null};
-  const first=ordered[0],last=ordered.at(-1),relevant=flows.filter(f=>f.date>first.date&&f.date<=last.date);
-  const byDate=new Map();
-  for(const f of relevant)byDate.set(f.date,(byDate.get(f.date)||0)+investmentFlow(f));
-  const cash=[{date:first.date,amount:-first.total},...relevant.map(f=>({date:f.date,amount:-investmentFlow(f)})),{date:last.date,amount:last.total}];
-  const time=d=>(Date.parse(d)-Date.parse(first.date))/(365*86400000);
-  const npv=r=>cash.reduce((v,f)=>v+f.amount/Math.pow(1+r,time(f.date)),0);
-  let xirr=null;
-  if(cash.some(f=>f.amount<0)&&cash.some(f=>f.amount>0)&&time(last.date)>0){
-    const roots=[];let left=-.9999,fl=npv(left);
-    for(let i=1;i<=180;i++){
-      const right=Math.exp(Math.log(.0001)+i/180*Math.log(1000000))-1,fr=npv(right);
-      if(Number.isFinite(fl)&&Number.isFinite(fr)&&(fl===0||fr===0||fl*fr<0)){
-        let a=left,b=right,fa=fl;for(let j=0;j<70;j++){const m=(a+b)/2,fm=npv(m);if(fa*fm<=0)b=m;else{a=m;fa=fm;}}
-        const root=(a+b)/2;if(!roots.some(r=>Math.abs(r-root)<1e-5))roots.push(root);
-      }left=right;fl=fr;
-    }
-    if(roots.length===1)xirr=roots[0]*100;
-  }
-  const dates=new Set(ordered.map(x=>x.date));let twr=null;
-  if([...byDate.keys()].every(d=>dates.has(d))){
-    let product=1,valid=true;
-    for(let i=1;i<ordered.length;i++){
-      const previous=ordered[i-1].total,end=ordered[i].total-(byDate.get(ordered[i].date)||0);
-      if(previous<=0||end<0){valid=false;break;}product*=end/previous;
-    }
-    if(valid)twr=(product-1)*100;
-  }
-  return {xirr,twr};
-}
+const investmentFlow=EstuaryLedger.investmentFlow,investmentReturns=EstuaryLedger.investmentReturns;
 function normalizeInvestmentRecord(value, fallbackId = '') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const date = safeDateId(value.date),
@@ -955,19 +922,7 @@ function enqueueFinancial(op){
   financialQueueSave();financialStatus();
   return drainFinancialQueue();
 }
-function ledgerContribution(record,kind){
-  if(!record)return null;
-  return {month:record.month,field:kind==='extraIncome'?'spending':record.type.toLowerCase(),cents:Math.round((kind==='extraIncome'?-record.amount:record.final)*100)};
-}
-function ledgerDeltas(previous,next,kind){
-  const result=new Map();
-  for(const [record,sign] of [[previous,-1],[next,1]]){
-    const c=ledgerContribution(record,kind);if(!c)continue;
-    if(!result.has(c.month))result.set(c.month,{});
-    const fields=result.get(c.month);fields[c.field]=(fields[c.field]||0)+sign*c.cents;
-  }
-  return result;
-}
+const ledgerContribution=EstuaryLedger.ledgerContribution,ledgerDeltas=EstuaryLedger.ledgerDeltas;
 const canonical=v=>v===undefined?'undefined':JSON.stringify(v,(_,value)=>value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
 const equalRecord=(a,b)=>canonical(a)===canonical(b);
 function mergeFields(a,b){if(!b||typeof b!=='object'||Array.isArray(b))return b;const out={...(a&&typeof a==='object'&&!Array.isArray(a)?a:{})};for(const [k,v] of Object.entries(b))out[k]=mergeFields(out[k],v);return out;}
@@ -995,7 +950,7 @@ async function commitFinancial(op){
     const target=ref('months',op.id),snap=await tx.get(target),raw=snap.exists()?snap.data():freshMonth(op.id);
     const ids=Array.isArray(raw.estuaryOffsetOperations)?raw.estuaryOffsetOperations:[];
     if(ids.includes(op.operationId))return raw;
-    const value={cashOffset:round(num(raw.cashOffset)+op.amount),estuaryOffsetOperations:[...ids,op.operationId],updatedAt:new Date().toISOString()};
+    const value={cashOffset:round(num(raw.cashOffset)+op.amount),estuaryOffsetOperations:[...ids,op.operationId],updatedAt:new Date().toISOString()};const locked=EstuaryLedger.lockedSavingsChange(raw,{cashOffset:EstuaryFinance.cents(op.amount)});if(locked!==null){value.savedLocked=locked;value.savedLockedAt=new Date().toISOString();}
     tx.set(target,value,{merge:true});return mergeFields(raw,value);
   });
   if(op.kind==='monthPatch')return fb.runTransaction(fb.db,async tx=>{
@@ -1004,6 +959,7 @@ async function commitFinancial(op){
     if(raw&&sameFields(raw,op.value,op.value))return raw;
     assertExpected(op,raw);
     const value={...op.value,updatedAt:new Date().toISOString()};
+    if(raw&&!Object.hasOwn(value,'savedLocked')){const fields={};for(const k of ['spending','groceries','water','electricity','gas','cashOffset'])if(Object.hasOwn(value,k))fields[k]=EstuaryFinance.cents(value[k])-EstuaryFinance.cents(raw[k]);if(Object.keys(fields).length){const lock=EstuaryLedger.lockedSavingsChange(raw,fields);if(lock!==null){value.savedLocked=lock;value.savedLockedAt=new Date().toISOString();}}}
     tx.set(target,value,{merge:true});return mergeFields(raw||freshMonth(op.id),value);
   });
   if(op.kind!=='ledger')throw Error('Unknown pending operation');
@@ -1023,8 +979,10 @@ async function commitFinancial(op){
       months.push({monthRef,remote:cleanMonth(snap.exists()?snap.data():freshMonth(id)),fields});
     }
     for(const {monthRef,remote,fields} of months){
+      const locked=EstuaryLedger.lockedSavingsChange(remote,fields);
       for(const [field,cents] of Object.entries(fields))remote[field]=round(remote[field]+cents/100);
-      // Preserve historical locks until the user explicitly recalculates.
+      if(locked!==null){remote.savedLocked=locked;remote.savedLockedAt=new Date().toISOString();}
+      // When historical cost basis is unavailable, retain the lock and flag discrepancy in audit.
       if(!previous&&next&&op.notes&&remote.id===next.month){
         // Merge only the new note line, never overwrite other devices' notes.
         const line=op.notes;
@@ -1808,13 +1766,7 @@ chartArea.addEventListener('change', event => {
 afterRender(() => {if(tabVisible('history'))renderHistory();});
 render();
 document.getElementById('closeExpense').onclick = () => dialog.close();
-function rollingAverage(points, window = 3) {
-  return points.map((point, index) => {
-    const slice = points.slice(Math.max(0, index - window + 1), index + 1),
-      average = slice.reduce((sum, item) => sum + item.value, 0) / slice.length;
-    return round(average);
-  });
-}
+function rollingAverage(points,window=3){const id=p=>{const [name,year]=p.label.split(' '),i=monthLabels.indexOf(name);return i<0?null:year+'-'+String(i+1).padStart(2,'0');};return points.map((point,i)=>{let sum=point.value,count=1;for(let j=i-1;j>=0&&count<window;j--){const a=id(points[j]),b=id(points[j+1]);if(a&&b&&EstuaryFinance.monthDistance(a,b)!==1)break;sum+=points[j].value;count++;}return round(sum/count);});}
 function renderCharts() {
   const months = chartMonths(),
     series = {
@@ -1868,21 +1820,7 @@ function updateNotesCount() {
 }
 // Monthly Spending is an independently stored balance, not a fresh sum of History.
 // Reconcile it without inventing an opening balance or changing financial records.
-function spendingBreakdown(month, source = data) {
-  const cents = value => Math.round(num(value) * 100);
-  const expenses = source.entries
-    .filter(entry => entry.month === month.id && entry.type === 'Spending')
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-  const income = source.extraIncome
-    .filter(entry => entry.month === month.id)
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-  const expenseCents = expenses.reduce((sum, entry) => sum + cents(entry.final), 0);
-  const incomeCents = income.reduce((sum, entry) => sum + cents(entry.amount), 0);
-  const recordedCents = expenseCents - incomeCents;
-  const displayedCents = cents(month.spending);
-  return { expenses, income, expenseCents, incomeCents, recordedCents, displayedCents,
-    differenceCents: displayedCents - recordedCents };
-}
+function spendingBreakdown(month,source=data){return EstuaryLedger.spendingBreakdown(month,source);}
 function spendingCalculationHtml(month, source = data) {
   const result = spendingBreakdown(month, source);
   const amount = cents => money(cents / 100);
@@ -2402,6 +2340,7 @@ let launchActionPending = new URLSearchParams(location.search).get('action');
 async function runLaunchAction() {
   const action = launchActionPending;
   launchActionPending = null;
+  if(!action){let updateState;try{updateState=JSON.parse(sessionStorage.getItem('estuary-update-state')||'null');sessionStorage.removeItem('estuary-update-state');}catch(_){}if(updateState&&tabOrder.includes(updateState.tab)){if(['1','2','5','all'].includes(updateState.chartRange))chartRange=updateState.chartRange;if(['water','electricity','gas'].includes(updateState.billMetric))billMetric=updateState.billMetric;if(/^\d{4}$/.test(updateState.selectedYear||''))selectedYear=updateState.selectedYear;tabScrollPositions.set(updateState.tab,Number(updateState.scroll)||0);await showTab(updateState.tab);render();window.scrollTo(0,Number(updateState.scroll)||0);return;}}
   if (action === 'add-expense') {
     await showTab('overview');
     document.getElementById('addExpense')?.click();
@@ -2751,27 +2690,7 @@ function offerBackupShare(file, download) {
   };
   dialog.showModal();
 }
-function mergeRestoredLedger(remote,incoming){
-  const merge=(a,b)=>[...new Map([...a,...b].map(x=>[x.id,{...x}])).values()];
-  const entries=merge(remote.entries,incoming.entries),extraIncome=merge(remote.extraIncome,incoming.extraIncome);
-  const aggregate=(expenses,income)=>{
-    const map=new Map();
-    for(const [rows,kind] of [[expenses,'expenses'],[income,'extraIncome']])for(const row of rows){
-      const c=ledgerContribution(row,kind);if(!map.has(c.month))map.set(c.month,{});
-      const m=map.get(c.month);m[c.field]=(m[c.field]||0)+c.cents;
-    }return map;
-  };
-  const old=aggregate(remote.entries,remote.extraIncome),backup=aggregate(incoming.entries,incoming.extraIncome),combined=aggregate(entries,extraIncome);
-  const inIds=new Set(incoming.months.map(m=>m.id));
-  const months=merge(remote.months,incoming.months);
-  const known=new Set(months.map(m=>m.id));
-  for(const id of combined.keys())if(!known.has(id))months.push(freshMonth(id));
-  for(const m of months){
-    const base=(inIds.has(m.id)?backup:old).get(m.id)||{},next=combined.get(m.id)||{};
-    for(const k of ['spending','groceries','water','electricity','gas'])m[k]=round(num(m[k])+((next[k]||0)-(base[k]||0))/100);
-  }
-  return {months,entries,extraIncome};
-}
+const mergeRestoredLedger=EstuaryLedger.mergeRestoredLedger;
 async function restoreBackup(event) {
   const file=event.target.files?.[0];event.target.value='';
   if(!file)return;
@@ -4558,7 +4477,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       const remoteRelease = Number(match?.[1] || 0);
       if(remoteRelease>localRelease){
  const banner=document.getElementById('releaseNotice');
- if(banner){banner.classList.remove('hidden');banner.querySelector('button').onclick=()=>{if(document.querySelector('dialog[open]')||financialQueue.length||financialDraining){notifyFinance('Finish your current edit and sync before updating.');return;}const target=new URL(location.href);target.searchParams.set('v',String(remoteRelease));location.replace(target.href);};}
+ if(banner){banner.classList.remove('hidden');banner.querySelector('button').onclick=async()=>{if(document.querySelector('dialog[open]')||financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)){notifyFinance('Finish your current edit and sync before updating.');return;}if(!await persistFinanceNow()){notifyFinance('Local save failed; export a backup before updating.');return;}try{const registration=await navigator.serviceWorker?.getRegistration();if(registration&&navigator.serviceWorker.controller){await registration.update();const getRelease=()=>new Promise(resolve=>{const channel=new MessageChannel();const timer=setTimeout(()=>resolve(0),750);channel.port1.onmessage=e=>{clearTimeout(timer);resolve(Number(e.data)||0);};navigator.serviceWorker.controller?.postMessage('estuary-release',[channel.port2]);});let available=0;for(let i=0;i<8&&available<remoteRelease;i++){available=await getRelease();if(available<remoteRelease)await new Promise(r=>setTimeout(r,500));}if(available<remoteRelease){notifyFinance('Update is not fully cached yet. Try again when the new release is ready.');return;}}sessionStorage.setItem('estuary-update-state',JSON.stringify({tab:document.querySelector('.nav-tab.active')?.dataset.tab,scroll:scrollY,chartRange,billMetric,selectedYear}));const target=new URL(location.href);target.searchParams.set('v',String(remoteRelease));location.replace(target.href);}catch(error){notifyFinance('Could not install the update: '+error.message);}};}
 }
     } catch (_) {
       // A failed check should never interrupt normal use of the app.
@@ -6067,23 +5986,7 @@ function planningTotals(p=data.settings.planning){
   return {investments:latestPortfolioTotal(),assets:round(p.assets.filter(a=>a.kind==='asset').reduce((n,a)=>n+a.balance,0)),liabilities:round(p.assets.filter(a=>a.kind==='liability').reduce((n,a)=>n+a.balance,0))};
 }
 function netWorthOf(s){return round(s.investments+s.assets-s.liabilities);}
-function financialProjection(config,plans=[],startDate=new Date()){
-  const rate=Math.pow(1+config.annual/100,1/12)-1;
-  let value=config.starting,principal=config.starting,withdrawals=0;
-  const target=Number(config.targetYear);
-  const months=Number.isInteger(target)&&target>0?Math.max(0,Math.min(732,(target-startDate.getFullYear())*12+12-startDate.getMonth())):config.years*12;
-  const points=[{year:target?'Now':0,value,principal,real:value}];
-  const first=new Date(startDate.getFullYear(),startDate.getMonth(),1);
-  for(let m=1;m<=months;m++){
-    const date=new Date(first.getFullYear(),first.getMonth()+m-1,1);
-    const id=date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0');
-    const spend=config.includePlans?plans.filter(p=>!p.completed&&(p.date.slice(0,7)===id||(m===1&&p.date.slice(0,7)<id))).reduce((n,p)=>n+p.target,0):0;
-    value=value*(value>=0?1+rate:1)+config.monthly-spend;
-    principal+=config.monthly-spend;withdrawals+=spend;
-    if(target?date.getMonth()===11||m===months:m%12===0)points.push({year:target?date.getFullYear():m/12,value,principal,real:value/Math.pow(1+config.inflation/100,m/12)});
-  }
-  return {points,value,principal,withdrawals,real:points.at(-1).real};
-}
+const financialProjection=EstuaryLedger.financialProjection;
 function financeIntegrityRows(source=data){
   const entries=new Map(),income=new Map(),duplicates=new Set(),seen=new Map();
   for(const entry of source.entries){
@@ -6293,3 +6196,13 @@ document.addEventListener('keydown',e=>{const p=e.target.closest?.(selector);if(
 const decorate=()=>document.querySelectorAll(selector).forEach(p=>{p.setAttribute('tabindex','0');p.setAttribute('role','button');p.setAttribute('aria-label','Inspect monthly transactions');});
 afterRender(decorate);new MutationObserver(decorate).observe(document.getElementById('chartArea'),{childList:true,subtree:true});decorate();
 })();
+
+// Avoid reconstructing an unchanged chart tree on sync or unrelated rendering.
+{
+ const draw=renderCharts;let signature='';
+ renderCharts=(...args)=>{
+   const key=JSON.stringify([chartRange,billMetric,showRollingAverage,displayMode,chartMonths().map(m=>[m.id,m.water,m.electricity,m.gas,m.groceries,m.spending,total(m).saved]),data.entries.map(e=>[e.id,e.month,e.type,e.category,e.subcategory,e.final]),data.settings.historicTravel]);
+   if(renderingFinance&&signature===key&&document.querySelector('#chartArea .chart-card'))return;
+   draw(...args);signature=key;
+ };
+}
