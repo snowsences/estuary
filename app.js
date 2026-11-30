@@ -1141,11 +1141,12 @@ async function migrateLocalData() {
   let existing;try{existing=await read('months');}catch(error){throw new InitialImportBlocked(error.message);}
   if(!existing.empty)return false;
   try{
-    for(const name of ['expenses','extraIncome','investments','investmentBalances','accounts','todos','budget']){
+    for(const name of ['expenses','extraIncome','investments','investmentBalances','accounts','todos']){
       const snap=await read(name);
       const relevant=snap.docs.filter(d=>name==='todos'?isEstuaryTodoId(d.id):name==='budget'?['settings','financeNotes','investmentSettings'].includes(d.id):true);
       if(relevant.length)throw new InitialImportBlocked('Cloud contains existing '+name+' without month records. Initial import refused; export your local recovery data before reconciling.');
     }
+    for(const id of ['settings','financeNotes','investmentSettings']){const snap=await fb.getDoc(ref('budget',id));if(snap.metadata.fromCache||snap.metadata.hasPendingWrites||snap.exists())throw new InitialImportBlocked('Cloud budget settings already exist or cannot be confirmed. Initial import refused; local recovery data retained.');}
     const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=data.settings,timestamp=Date.now(),rows=[];
     for(const [collection,records] of [['months',data.months.map(cleanMonth)],['expenses',data.entries],['extraIncome',data.extraIncome],['investments',data.investments],['investmentBalances',data.investmentBalances],['accounts',data.accounts],['todos',data.todos.filter(t=>isEstuaryTodoId(t.id)).map(({pendingSync,...t})=>t)]]){
       for(const value of records)rows.push({collection,id:value.id,value});
@@ -2730,7 +2731,7 @@ async function decodePortableBackup(payload,password){
 async function downloadBackup(sourceData) {
   const backupData=sourceData&&Array.isArray(sourceData.months)?sourceData:data;
   if (!crypto.subtle) return notifyFinance('This browser cannot create encrypted backups.');
-  const password = await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password'});
+  const password = await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password',recovery:document.body.classList.contains('auth-locked')&&financialOwner()});
   if (!password) return false;
   const snapshot=structuredClone(backupData),encoded=await encodePortableBackup(snapshot,password);
   if(canonical(await decodePortableBackup(JSON.parse(encoded),password))!==canonical(snapshot))throw Error('Backup verification failed');
@@ -2745,7 +2746,7 @@ async function downloadBackup(sourceData) {
   };
   // On phones, offer the system share sheet (Drive, email, …). Sharing needs a fresh tap, which the
   // password prompt has used up, so it is offered from a small dialog.
-  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] }))
+  if (!document.body.classList.contains('auth-locked') && matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] }))
     offerBackupShare(file, download);
   else download();
   return true;
@@ -6279,7 +6280,7 @@ function notifyFinance(message){
 }
 function financePrompt(title,message,options={}){
  return new Promise(resolve=>{
-  const dialog=document.createElement('dialog'),form=document.createElement('form');form.className='dialog-inner';
+  const dialog=document.createElement('dialog'),form=document.createElement('form');form.className='dialog-inner';if(options.recovery&&financialOwner())dialog.classList.add('authorized-recovery-dialog');
   const heading=document.createElement('h2');heading.textContent=title;const p=document.createElement('p');p.className='small';p.textContent=message;
   const control=options.options?document.createElement('select'):document.createElement('input');
   if(options.options){for(const [value,label] of options.options)control.add(new Option(label,value));}else{control.type=options.type||'text';control.autocomplete=options.type==='password'?'off':'off';if(options.min)control.min=options.min;if(options.step)control.step=options.step;}

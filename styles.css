@@ -5337,3 +5337,6 @@ dialog .dialog-inner,
 .history-window [data-window-rows]{display:block}
 .history-window [data-window-rows]>.history-row{margin-bottom:6px}
 .history-window-navigation{justify-content:flex-end}
+
+/* Authorized local recovery is available while a blocked initial import keeps the app locked. */
+body.auth-locked dialog.authorized-recovery-dialog[open]{display:block!important}

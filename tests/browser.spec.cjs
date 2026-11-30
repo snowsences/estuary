@@ -5,14 +5,16 @@ const fs=require('node:fs'),path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
 const uid=source.match(/ownerUid\s*=\s*'([^']+)'/)[1];
 const fixture={months:[{id:'2026-01',water:20,electricity:30,gas:15,groceries:80,spending:40,cashOffset:0,ledgerComplete:true}],entries:[{id:'fixture-expense',month:'2026-01',type:'Spending',original:40,modifier:1,final:40,comment:'Synthetic fixture',createdAt:'2026-01-10T12:00:00Z'}],extraIncome:[],todos:[],investments:[],investmentBalances:[],accounts:[],settings:{monthlyIncome:2000,fixedExpenses:500,foodShare:50}};
-function firebaseAdapter(uid,fixture){
+function firebaseAdapter(uid,fixture,mode='normal'){
  const docs=new Map(),listeners=new Set();let authCallback;
  const root='users/'+uid+'/';
+ if(mode==='normal'){
  for(const m of fixture.months)docs.set(root+'months/'+m.id,m);
  for(const e of fixture.entries)docs.set(root+'expenses/'+e.id,e);
  docs.set(root+'budget/settings',{settings:fixture.settings,updatedAt:1});
  docs.set(root+'budget/financeNotes',{notes:['','','',''],updatedAt:1});
  docs.set(root+'budget/investmentSettings',{investmentAccounts:[{id:'ira',name:'Synthetic IRA',type:'IRA',annualGoal:0,currentTotal:0,archived:false}],updatedAt:1});
+ }else if(mode==='partial')docs.set(root+'expenses/remote-only',{id:'remote-only',final:999});
  const clone=v=>structuredClone(v),metadata={fromCache:false,hasPendingWrites:false};
  const snap=p=>({id:p.split('/').at(-1),metadata,exists:()=>docs.has(p),data:()=>clone(docs.get(p))});
  const query=p=>{const all=[...docs.keys()].filter(k=>k.startsWith(p+'/')&&k.slice(p.length+1).indexOf('/')<0).map(snap);return {docs:all,empty:!all.length,metadata,docChanges:()=>all.map(doc=>({type:'added',doc}))};};
@@ -91,4 +93,22 @@ test('unknown remote baseline fails closed and identical edits remain safe',asyn
  await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
  const checks=await page.evaluate(()=>{let blocked=false,conflict=false;try{assertExpected({kind:'set',value:{final:30}},{final:20});}catch(e){blocked=e.name==='FinanceConflict';}try{assertExpected({kind:'set',expected:{final:10},value:{final:30}},{final:20});}catch(e){conflict=e.name==='FinanceConflict';}assertExpected({kind:'set',expected:null,value:{final:30}},null);return {blocked,conflict};});
  expect(checks).toEqual({blocked:true,conflict:true});
+});
+
+async function setRemoteFixture(page,mode){await page.route('**/firebase-init.js',route=>route.fulfill({contentType:'application/javascript',body:'('+firebaseAdapter.toString()+')('+JSON.stringify(uid)+','+JSON.stringify(fixture)+','+JSON.stringify(mode)+');'}));}
+test('first-time cloud import succeeds atomically and preserves the original ledger',async({page})=>{
+ await setRemoteFixture(page,'empty');await page.goto('/');
+ await expect(page.locator('#authGate')).toBeHidden({timeout:30000});
+ const result=await page.evaluate(async()=>{const s=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath('expenses')));return {count:s.docs.length,amount:s.docs[0]?.data().final,local:data.entries.length};});
+ expect(result).toEqual({count:1,amount:40,local:1});
+});
+test('partial cloud data blocks initial import and allows authenticated recovery export',async({page})=>{
+ await setRemoteFixture(page,'partial');await page.goto('/');
+ await expect(page.locator('#authGateStatus')).toContainText('Cloud contains existing expenses',{timeout:30000});
+ await expect(page.locator('#gateRecoveryExport')).toBeVisible();
+ await page.locator('#gateRecoveryExport').click();
+ await expect(page.locator('dialog.authorized-recovery-dialog[open]')).toBeVisible();
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ const result=await page.evaluate(async()=>{const remote=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath('expenses')));return {remote:remote.docs[0].id,local:EstuaryStore.current.data.entries[0].id};});
+ expect(result).toEqual({remote:'remote-only',local:'fixture-expense'});
 });
