@@ -62,3 +62,9 @@ test('portable backup round trip verifies all financial records and rejects wron
  const result=await page.evaluate(async()=>{const original=structuredClone(data),password='synthetic-test-password',text=await encodePortableBackup(original,password),payload=JSON.parse(text),restored=await decodePortableBackup(payload,password);let wrongRejected=false,tamperRejected=false;try{await decodePortableBackup(payload,'wrong');}catch(_){wrongRejected=true;}try{const bytes=base64ToBytes(payload.ciphertext);bytes[0]^=1;await decodePortableBackup({...payload,ciphertext:bytesToBase64(bytes)},password);}catch(_){tamperRejected=true;}return {equal:canonical(original)===canonical(restored),wrongRejected,tamperRejected};});
  expect(result).toEqual({equal:true,wrongRejected:true,tamperRejected:true});
 });
+
+test('schema 3 keeps a recoverable pre-migration snapshot and integer currency round trip',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const result=await page.evaluate(async()=>{await persistFinanceNow();const names=await EstuaryStore.versions();const original=await EstuaryStore.version('snapshot-before-migration');return {schema:EstuaryStore.current.schema,initialAmount:original.data.entries[0].final,hasOriginal:names.includes('snapshot-before-migration'),amount:EstuaryStore.current.data.entries[0].final};});
+ expect(result).toEqual({schema:3,initialAmount:40,hasOriginal:true,amount:40});
+});

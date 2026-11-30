@@ -470,6 +470,8 @@ function normalizeAppData(value) {
       if (!balanceMap.has(key)) balanceMap.set(key, entry);
     }
   });
+  /* Legacy undated totals remain available as undated fallback values. Never manufacture a dated valuation. */
+  /*
   const today = EstuaryFinance.dateKey(new Date());
   settings.investmentAccounts.forEach(account => {
     if (
@@ -486,6 +488,7 @@ function normalizeAppData(value) {
     });
     if (entry) balanceMap.set(`${entry.accountId}|${entry.date}`, entry);
   });
+  */
   return {
     months,
     entries: Array.isArray(source.entries)
@@ -1201,7 +1204,7 @@ function subscribeFirebase() {
     const next=new Map(map);
     for(const change of changes){
       if(change.type==='removed'){next.delete(change.doc.id);continue;}
-      const record=normalize(change.doc.data(),change.doc.id);
+      const raw=change.doc.data();if(EstuaryFinance.invalidMoneyFields(raw).length)throw Error('Invalid monetary data in '+name+' record '+change.doc.id);const record=normalize(raw,change.doc.id);
       if(!record)throw Error('Invalid '+name+' record: '+change.doc.id);
       next.set(change.doc.id,record);
     }
@@ -2714,7 +2717,8 @@ async function restoreBackup(event) {
       restored=await decodePortableBackup(payload,password);
     }else restored=payload.data;
     if(!Array.isArray(restored?.months)||!Array.isArray(restored?.entries))throw Error('Invalid backup');
-    for(const k of ['months','entries','extraIncome','investments','accounts','todos']){const list=restored[k];if(Array.isArray(list)){const ids=list.map(r=>r?.id).filter(Boolean);if(new Set(ids).size!==ids.length)throw Error('Duplicate record IDs in '+k+'; restore canceled');}}
+    for(const k of ['months','entries','extraIncome','investments','investmentBalances','accounts','todos']){const list=restored[k];if(Array.isArray(list)){const ids=list.map(r=>r?.id).filter(Boolean);if(new Set(ids).size!==ids.length)throw Error('Duplicate record IDs in '+k+'; restore canceled');}}
+    const invalidFields=EstuaryFinance.invalidMoneyFields(restored);if(invalidFields.length)throw Error('Invalid monetary data in backup: '+invalidFields.slice(0,4).join(', ')+'; no changes made');
     const incoming=normalizeAppData(restored);
     const domains=['months','entries','extraIncome','todos','investments','investmentBalances','accounts'];
     for(const domain of domains){

@@ -18,5 +18,37 @@
   const cpiIndex=id=>{if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(id))return null;return cpiYears[id.slice(0,4)]?.[Number(id.slice(5))-1]??null;};
   const cpiAdjusted=(value,from,to)=>{const a=cpiIndex(from),b=cpiIndex(to);return Number.isFinite(value)&&a>0&&b>0?dollars(cents(value*b/a)):null;};
   const cpiThrough='2026-10';
-  return {cents,dollars,sum,dateKey,monthDistance,median,seasonal,inflationAdjusted,freshness,cpiIndex,cpiAdjusted,cpiThrough};
+  // Encode only recognized monetary fields, preserving every other value verbatim.
+  // Numeric percentages, years, counts and timestamps must never be scaled.
+  const moneyKeys=new Set(['water','electricity','gas','groceries','spending','cashOffset','savedLocked','fixedExpenses','kevinMortgage','meganR1','meganR2','incomePaycheck','monthlyIncome','mortgagePayment','original','final','amount','total','currentTotal','annualGoal','yearlyContribution','balance','investments','assets','liabilities','target','allocated','starting','monthly','paycheck','deposit','withdrawal','cash','retirementIncome','monthlyContribution']);
+  function monetaryTransform(value,decode=false){
+    if(Array.isArray(value))return value.map(v=>monetaryTransform(v,decode));
+    if(value===null||typeof value!=='object')return value;
+    return Object.fromEntries(Object.entries(value).map(([k,v])=>{
+      if(moneyKeys.has(k)){
+        if(decode&&v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===1&&Object.hasOwn(v,'$estuaryCents')){
+          if(!Number.isSafeInteger(v.$estuaryCents))throw Error('Invalid stored integer currency');
+          return [k,dollars(v.$estuaryCents)];
+        }
+        if(!decode&&typeof v==='number'&&Number.isFinite(v)){
+          const c=cents(v);
+          if(Number.isSafeInteger(c)&&Math.abs(v-dollars(c))<=1e-9)return [k,{$estuaryCents:c}];
+        }
+      }
+      return [k,monetaryTransform(v,decode)];
+    }));
+  }
+  const encodeMoney=v=>monetaryTransform(v,false),decodeMoney=v=>monetaryTransform(v,true);
+  function invalidMoneyFields(value,path=''){
+    const errors=[];
+    if(!value||typeof value!=='object')return errors;
+    for(const [k,v] of Object.entries(value)){
+      const p=path?path+'.'+k:k;
+      if(moneyKeys.has(k)&&v!=null&&!Array.isArray(v)&&typeof v!=='object'){
+        if(typeof v!=='number'&&(typeof v!=='string'||v.trim()===''||!Number.isFinite(Number(v)))||!Number.isFinite(Number(v))||Math.abs(Number(v))>Number.MAX_SAFE_INTEGER/100)errors.push(p);
+      }else if(v&&typeof v==='object')errors.push(...invalidMoneyFields(v,p));
+    }
+    return errors;
+  }
+  return {cents,dollars,sum,dateKey,monthDistance,median,seasonal,inflationAdjusted,freshness,cpiIndex,cpiAdjusted,cpiThrough,encodeMoney,decodeMoney,invalidMoneyFields};
 });
