@@ -31,9 +31,10 @@ const key = localKeys.data,
     'November',
     'December',
   ],
-  round = n => Math.round((Number(n) || 0) * 100) / 100,
+  round = n => EstuaryFinance.dollars(EstuaryFinance.cents(n)),
   maskDigits = value => String(value).replace(/\d/g, '9'),
   num = x => (Number.isFinite(Number(x)) ? round(x) : 0);
+const currencyFormatter = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',maximumFractionDigits:2});
 let displayMode = localStorage.getItem(localKeys.displayMode) === 'on',
   historyFilter = '',
   historyKind = '',
@@ -41,11 +42,7 @@ let displayMode = localStorage.getItem(localKeys.displayMode) === 'on',
   historyMonthsShown = 3,
   historyRevealFrom = null,
   money = n => {
-    const value = new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      maximumFractionDigits: 2,
-    }).format(round(n));
+    const value = currencyFormatter.format(round(n));
     return displayMode ? maskDigits(value) : value;
   };
 const investmentAccountTypes = ['IRA', '401k', 'Brokerage', 'Savings'];
@@ -414,7 +411,7 @@ function normalizePlanning(value){
     assets:unique(source.assets,r=>r&&safeText(r.name,100).trim()?{id:safeId(r.id,'asset'),name:safeText(r.name,100),kind:r.kind==='liability'?'liability':'asset',balance:safeNumber(r.balance,0,1000000000)}:null),
     snapshots:unique(source.snapshots,r=>r&&safeDateId(r.date)?{id:safeDateId(r.date),date:safeDateId(r.date),investments:safeNumber(r.investments,0,1000000000),assets:safeNumber(r.assets,0,1000000000),liabilities:safeNumber(r.liabilities,0,1000000000)}:null).sort((a,b)=>a.date.localeCompare(b.date)),
     planned:unique(source.planned,r=>r&&safeDateId(r.date)&&safeText(r.name,100).trim()?{id:safeId(r.id,'plan'),name:safeText(r.name,100),date:safeDateId(r.date),target:safeNumber(r.target,0,1000000000),allocated:safeNumber(r.allocated,0,1000000000),completed:r.completed===true}:null),
-    projection:source.projection&&typeof source.projection==='object'?{starting:safeNumber(source.projection.starting,0,1000000000),monthly:safeNumber(source.projection.monthly,0,1000000),annual:Math.max(-20,Math.min(30,num(source.projection.annual))),inflation:Math.max(0,Math.min(15,num(source.projection.inflation))),targetYear:Math.max(1900,Math.min(9999,Math.trunc(num(source.projection.targetYear)||new Date().getFullYear()+Math.max(1,Math.min(60,Math.trunc(num(source.projection.years)||20)))))),includePlans:source.projection.includePlans!==false}:null,
+    projection:source.projection&&typeof source.projection==='object'?{starting:safeNumber(source.projection.starting,0,1000000000),monthly:safeNumber(source.projection.monthly,-1000000,1000000),annual:Math.max(-20,Math.min(30,num(source.projection.annual))),inflation:Math.max(0,Math.min(15,num(source.projection.inflation))),targetYear:Math.max(1900,Math.min(9999,Math.trunc(num(source.projection.targetYear)||new Date().getFullYear()+Math.max(1,Math.min(60,Math.trunc(num(source.projection.years)||20)))))),includePlans:source.projection.includePlans!==false}:null,
     adjustments:source.adjustments&&typeof source.adjustments==='object'?Object.fromEntries(Object.entries(source.adjustments).filter(([k,v])=>safeMonthId(k)&&typeof v==='string').map(([k,v])=>[k,safeText(v,500)])):{}
   };
 }
@@ -505,7 +502,7 @@ function normalizeAppData(value) {
       if (!balanceMap.has(key)) balanceMap.set(key, entry);
     }
   });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = EstuaryFinance.dateKey(new Date());
   settings.investmentAccounts.forEach(account => {
     if (
       num(account.currentTotal) <= 0 ||
@@ -557,7 +554,8 @@ let storedData = null;
 try {
   storedData = JSON.parse(localStorage.getItem(key) || 'null');
 } catch (error) {
-  console.warn('Ignored invalid local budget data.', error);
+  try { const raw=localStorage.getItem(key); if(raw!==null) localStorage.setItem('estuary-recovery-invalid-v1',raw); } catch (_) { /* leave the original intact */ }
+  console.warn('Invalid local budget data; retained recovery copy where possible.', error);
 }
 let data = normalizeAppData(storedData || starter);
 const currentYear = new Date().getFullYear();
@@ -923,6 +921,7 @@ const financialQueueKey = 'estuary-financial-queue-v1';
 let financialQueue = [];
 try { const parsed = JSON.parse(localStorage.getItem(financialQueueKey)||'[]'); if(Array.isArray(parsed)) financialQueue=parsed; } catch(error){console.error(error);}
 let financialDraining = false, financialFailed = false, financialReady = false, restoringFinance = false;
+const confirmedFinanceRefs=new Set(), failedFinanceRefs=new Set();
 const financialOwner = () => firebaseClient && firebaseUser?.uid === ownerUid;
 function financialQueueSave(){
   try { localStorage.setItem(financialQueueKey,JSON.stringify(financialQueue)); return true; }
@@ -933,7 +932,7 @@ function financialStatus(){
   if(!el)return;
   const retry=document.getElementById('retryFinancialSync');
   if(retry)retry.classList.toggle('hidden',!financialFailed||!financialQueue.length);
-  el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':financialReady&&firebaseMonthsConfirmed&&firebaseEntriesConfirmed?'All financial changes synced':'Connecting…';
+  el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':failedFinanceRefs.size?'Cloud sync needs attention · '+failedFinanceRefs.size+' collections':financialReady&&confirmedFinanceRefs.size===10?'All financial changes synced':'Connecting · '+confirmedFinanceRefs.size+'/10 sources';
 }
 function enqueueFinancial(op){
   if(!financialOwner())return Promise.resolve(false);
@@ -1193,6 +1192,17 @@ function reconcileCurrentMonthGroceriesFromHistory() {
 }
 function subscribeFirebase() {
   stopFirebaseListeners();
+  confirmedFinanceRefs.clear();failedFinanceRefs.clear();
+  const listen=(ref,options,callback,onError)=>{
+    if(typeof options==='function'){onError=callback;callback=options;options={};}
+    return firebaseClient.onSnapshot(ref,{...options,includeMetadataChanges:true},snapshot=>{
+      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){confirmedFinanceRefs.add(ref.path);failedFinanceRefs.delete(ref.path);}
+      else if(snapshot.metadata.fromCache)confirmedFinanceRefs.delete(ref.path);
+      // Never replace the existing local ledger with a partial cache snapshot.
+      if(!snapshot.metadata.fromCache)callback(snapshot);
+      financialStatus();
+    },error=>{confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);financialStatus();if(onError)onError(error);else console.error('Financial listener failed',error);});
+  };
   firebaseTodosConfirmed = false;
   firebaseTodosListenerFailed = false;
   updateTodoSyncStatus();
@@ -1218,7 +1228,7 @@ function subscribeFirebase() {
   );
   const accountsRef = firebaseClient.collection(firebaseClient.db, ...firebasePath('accounts'));
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(settingsRef, {includeMetadataChanges:true}, snapshot => {
+    listen(settingsRef, {includeMetadataChanges:true}, snapshot => {
       if(snapshotBlocked())return;
       if (snapshot.exists() && snapshot.data().settings) {
         const remote = snapshot.data(),
@@ -1254,7 +1264,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(financeNotesRef, snapshot => {
+    listen(financeNotesRef, snapshot => {
       if(snapshotBlocked())return;
       if (!snapshot.exists() || !Array.isArray(snapshot.data().notes)) return;
       const remote = snapshot.data(),
@@ -1270,7 +1280,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(investmentSettingsRef, snapshot => {
+    listen(investmentSettingsRef, snapshot => {
       if(snapshotBlocked())return;
       if (!snapshot.exists() || !Array.isArray(snapshot.data().investmentAccounts)) return;
       const remote = snapshot.data(),
@@ -1285,7 +1295,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(monthsRef, {includeMetadataChanges:true}, snapshot => {
+    listen(monthsRef, {includeMetadataChanges:true}, snapshot => {
       if(snapshotBlocked())return;
       // A snapshot that is both empty and only from the local cache means Firestore hasn't heard
       // back from the server yet for this collection, not that it's actually empty; applying it
@@ -1310,7 +1320,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(entriesRef, {includeMetadataChanges:true}, snapshot => {
+    listen(entriesRef, {includeMetadataChanges:true}, snapshot => {
       if(snapshotBlocked())return;
       // Skip an empty snapshot that only reflects "nothing cached yet" rather than a confirmed
       // empty collection, so a slow or briefly offline connection can't wipe real expenses.
@@ -1326,7 +1336,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(extraIncomeRef, snapshot => {
+    listen(extraIncomeRef, snapshot => {
       if(snapshotBlocked())return;
       if (snapshot.empty && snapshot.metadata.fromCache) return;
       data.extraIncome = snapshot.docs
@@ -1338,7 +1348,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(todosRef, { includeMetadataChanges: true }, snapshot => {
+    listen(todosRef, { includeMetadataChanges: true }, snapshot => {
       firebaseTodosConfirmed = !snapshot.metadata.fromCache;
       firebaseTodosListenerFailed = false;
       updateTodoSyncStatus();
@@ -1361,7 +1371,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(investmentsRef, snapshot => {
+    listen(investmentsRef, snapshot => {
       if(snapshotBlocked())return;
       if (snapshot.empty && snapshot.metadata.fromCache) return;
       const migrated = [];
@@ -1393,7 +1403,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(investmentBalancesRef, snapshot => {
+    listen(investmentBalancesRef, snapshot => {
       if(snapshotBlocked())return;
       if (!(snapshot.empty && snapshot.metadata.fromCache))
         data.investmentBalances = snapshot.docs
@@ -1405,7 +1415,7 @@ function subscribeFirebase() {
     }),
   );
   firebaseUnsubscribers.push(
-    firebaseClient.onSnapshot(accountsRef, snapshot => {
+    listen(accountsRef, snapshot => {
       if(snapshotBlocked())return;
       // Same guard as above: an empty snapshot that's only from the local cache means Firestore
       // hasn't confirmed this collection's contents with the server yet, not that it's empty.
@@ -4049,7 +4059,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       return;
     }
     const messages = [];
-    const previousThree = completed.slice(-4, -1);
+    const previousThree = completed.slice(-4, -1).filter((m,i,a)=>EstuaryFinance.monthDistance(m.id,latest.id)===a.length-i);
     if (previousThree.length === 3) {
       const average =
         previousThree.reduce((sum, month) => sum + num(month.spending), 0) / previousThree.length;
@@ -4062,7 +4072,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     const sameMonthLastYear = data.months.find(
       month => month.id === `${Number(latest.id.slice(0, 4)) - 1}-${latest.id.slice(5)}`,
     );
-    if (sameMonthLastYear && num(sameMonthLastYear.groceries) > 0) {
+    if (sameMonthLastYear && monthHasData(sameMonthLastYear) && num(sameMonthLastYear.groceries) > 0) {
       const change = round(
         ((num(latest.groceries) - num(sameMonthLastYear.groceries)) / num(sameMonthLastYear.groceries)) * 100,
       );
@@ -4510,6 +4520,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     }
   };
   window.setTimeout(checkForRelease, 1200);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkForRelease();});
+  window.addEventListener('online',checkForRelease);
 })();
 
 (() => {
@@ -4913,12 +4925,14 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     return numeric < current ? 12 : numeric > current ? 0 : now.getMonth() + 1;
   };
   const actualContributions=(account,year)=>contributions().filter(e=>e.accountId===account.id&&e.date.startsWith(year));
-  const estimated401k=(account,year)=>is401k(account)&&!actualContributions(account,year).length;
-  const accountYearContribution=(account,year)=>isSavings(account)?0:estimated401k(account,year)?round(num(account.yearlyContribution)/12*inferred401kMonths(year)):round(actualContributions(account,year).reduce((n,e)=>n+e.amount,0));
+  const estimated401k=(account,year)=>is401k(account)&&Array.from({length:inferred401kMonths(year)},(_,i)=>year+'-'+String(i+1).padStart(2,'0')).some(m=>!actualContributions(account,year).some(e=>e.date.startsWith(m)));
+  const accountYearContribution=(account,year)=>round(contributionPoints(account,year).reduce((n,p)=>n+p.value,0));
   const contributionPoints=(account,year)=>Array.from({length:12},(_,index)=>{
     const month=year+'-'+String(index+1).padStart(2,'0');
-    const value=estimated401k(account,year)?(index<inferred401kMonths(year)?round(num(account.yearlyContribution)/12):0):round(actualContributions(account,year).filter(e=>e.date.startsWith(month)).reduce((n,e)=>n+e.amount,0));
-    return {label:monthLabels[index].slice(0,3)+' '+year,value};
+    const actual=actualContributions(account,year).filter(e=>e.date.startsWith(month));
+    const estimated=is401k(account)&&!actual.length&&index<inferred401kMonths(year);
+    const value=isSavings(account)?0:estimated?round(num(account.yearlyContribution)/12):round(actual.reduce((n,e)=>n+e.amount,0));
+    return {label:monthLabels[index].slice(0,3)+' '+year,value,estimated};
   });
   const balancePoints = account => {
     const monthly = new Map();
@@ -4944,7 +4958,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     const period=history.filter(e=>e.date>=baseline.date&&e.date<=latest.date);
     const flows=data.investments.filter(e=>e.accountId===account.id&&e.date>baseline.date&&e.date<=latest.date);
     const estimated=estimated401k(account,year);
-    const netFlow=round(flows.reduce((sum,e)=>sum+investmentFlow(e),0)+(estimated?num(account.yearlyContribution)/12*monthsBetween(baseline.date,latest.date):0));
+    const estimateMonths=contributionPoints(account,year).filter((p,i)=>p.estimated&&year+'-'+String(i+1).padStart(2,'0')>baseline.date.slice(0,7)&&year+'-'+String(i+1).padStart(2,'0')<=latest.date.slice(0,7));
+    const netFlow=round(flows.reduce((sum,e)=>sum+investmentFlow(e),0)+estimateMonths.reduce((n,p)=>n+p.value,0));
     const gain=round(latest.total-baseline.total-netFlow);
     const returns=estimated?{xirr:null,twr:null}:investmentReturns(period,flows);
     return {gain,percent:null,...returns,estimated,from:baseline.date,to:latest.date,label:(estimated?'Estimated market gain':'Market gain')+' · '+baseline.date+' to '+latest.date};
@@ -5070,7 +5085,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     totalsFields.innerHTML = accounts
       .map(
         account =>
-          `<label><span>${escapeHtml(account.name)}<small>${escapeHtml(account.type)}</small></span><input type="number" min="0" step="0.01" inputmode="decimal" data-balance-account="${account.id}" placeholder="${round(currentAccountTotal(account))}" aria-label="Current total for ${escapeHtml(account.name)}"></label>`,
+          `<label><span>${escapeHtml(account.name)}<small>${escapeHtml(account.type)} · ${escapeHtml(latestBalance(account.id)?.date||"No dated balance")} · Previous ${money(currentAccountTotal(account))}</small></span><input type="number" min="0" step="0.01" inputmode="decimal" data-balance-account="${account.id}" placeholder="${round(currentAccountTotal(account))}" aria-label="Current total for ${escapeHtml(account.name)}"></label>`,
       )
       .join('');
     totalsDialog.showModal();
@@ -5262,8 +5277,9 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       records = [...totalsFields.querySelectorAll('[data-balance-account]')]
         .map(input => {
           const account = accountById(input.dataset.balanceAccount),
-            raw = input.value.trim(),
-            total = raw === '' ? currentAccountTotal(account) : safeNumber(raw, 0),
+            raw = input.value.trim();
+          if(!account || raw === '' || !Number.isFinite(Number(raw))) return null;
+          const total = safeNumber(raw, 0),
             existing = data.investmentBalances.find(
               item => item.accountId === account.id && item.date === date,
             );
@@ -5277,6 +5293,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
           });
         })
         .filter(Boolean);
+    if(!records.length){totalsDialog.close();return;}
+    if(!confirm('Save '+records.length+' explicitly entered balances? Blank accounts will not be changed.'))return;
     records.forEach(record => {
       const index = data.investmentBalances.findIndex(
         item => item.accountId === record.accountId && item.date === record.date,
@@ -5521,7 +5539,7 @@ function travelYearTotal(year, throughMonth = '12') {
         `${label} ${tone(`${difference > 0 ? up : down} ${money(Math.abs(difference))}`, difference > 0 === higherIsBetter)} from ${shortMonth(previous)} to ${shortMonth(latest)}.`,
       );
     };
-    if (previous) {
+    if (previous && monthHasData(previous)) {
       addMonthlyChange('Spending', latest.spending, previous.spending);
       if (num(latest.groceries) || num(previous.groceries))
         addMonthlyChange('Groceries', latest.groceries, previous.groceries);
@@ -5888,14 +5906,7 @@ function travelYearTotal(year, throughMonth = '12') {
     event => {
       if (event.target?.id !== 'restoreBackupFile') return;
       event.stopImmediatePropagation();
-      restoreBackup(event).then(() =>
-        firebaseClient && firebaseUser
-          ? Promise.all([
-              ...data.accounts.map(syncAccountRecord),
-              ...data.investmentBalances.map(syncInvestmentBalanceRecord),
-            ])
-          : null,
-      );
+      void restoreBackup(event);
     },
     true,
   );
@@ -6003,7 +6014,7 @@ document.addEventListener('click', event => {
 /* Financial planning: private, synced settings; snapshots are immutable
    observations (except explicit same-date replacement), not retroactive calculations. */
 function latestPortfolioTotal(){
-  return round(data.settings.investmentAccounts.filter(a=>!a.archived).reduce((sum,a)=>{
+  return round(data.settings.investmentAccounts.reduce((sum,a)=>{
     const latest=data.investmentBalances.filter(b=>b.accountId===a.id).sort((x,y)=>x.date.localeCompare(y.date)||String(x.updatedAt||x.createdAt).localeCompare(String(y.updatedAt||y.createdAt))).at(-1);
     return sum+num(latest?.total??a.currentTotal);
   },0));
@@ -6017,12 +6028,12 @@ function financialProjection(config,plans=[],startDate=new Date()){
   let value=config.starting,principal=config.starting,withdrawals=0;
   const target=Number(config.targetYear);
   const months=Number.isInteger(target)&&target>0?Math.max(0,Math.min(732,(target-startDate.getFullYear())*12+12-startDate.getMonth())):config.years*12;
-  const points=[{year:target?startDate.getFullYear():0,value,principal,real:value}];
+  const points=[{year:target?'Now':0,value,principal,real:value}];
   const first=new Date(startDate.getFullYear(),startDate.getMonth(),1);
   for(let m=1;m<=months;m++){
     const date=new Date(first.getFullYear(),first.getMonth()+m-1,1);
     const id=date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0');
-    const spend=config.includePlans?plans.filter(p=>!p.completed&&p.date.slice(0,7)===id).reduce((n,p)=>n+p.target,0):0;
+    const spend=config.includePlans?plans.filter(p=>!p.completed&&(p.date.slice(0,7)===id||(m===1&&p.date.slice(0,7)<id))).reduce((n,p)=>n+p.target,0):0;
     value=value*(value>=0?1+rate:1)+config.monthly-spend;
     principal+=config.monthly-spend;withdrawals+=spend;
     if(target?date.getMonth()===11||m===months:m%12===0)points.push({year:target?date.getFullYear():m/12,value,principal,real:value/Math.pow(1+config.inflation/100,m/12)});
@@ -6070,7 +6081,8 @@ function financialAuditDetails(source=data){
 }
 function projectionGraph(points,keyName='value'){
   const values=points.map(p=>p[keyName]),low=Math.min(0,...values),high=Math.max(1,...values),span=high-low||1;
-  const x=i=>30+i/Math.max(1,points.length-1)*540,y=v=>142-(v-low)/span*120;
+  const dates=points.map(p=>Date.parse(p.date)), timed=dates.every(Number.isFinite)&&dates.at(-1)>dates[0];
+  const x=i=>30+(timed?(dates[i]-dates[0])/(dates.at(-1)-dates[0]):i/Math.max(1,points.length-1))*540,y=v=>142-(v-low)/span*120;
   const d=values.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)).join(' ');
   return '<svg class="finance-projection-chart" viewBox="0 0 600 170" role="img" aria-label="Projected balance over time">'+[0,.25,.5,.75,1].map(f=>'<line x1="30" x2="570" y1="'+y(low+span*f)+'" y2="'+y(low+span*f)+'" stroke="currentColor" opacity=".12"/>').join('')+'<path d="'+d+'" fill="none" stroke="var(--finance-accent,#35a89b)" stroke-width="3" vector-effect="non-scaling-stroke"/><text x="30" y="162" fill="currentColor" font-size="11">'+escapeHtml(String(points[0].year??points[0].date))+'</text><text x="570" y="162" text-anchor="end" fill="currentColor" font-size="11">'+escapeHtml(String(points.at(-1).year??points.at(-1).date))+'</text></svg>';
 }
@@ -6101,7 +6113,7 @@ function renderFinancialPlanning(){
   const assetRows=p.assets.map(a=>'<div class="finance-list-row"><div><b>'+escapeHtml(a.name)+'</b><small>'+escapeHtml(a.kind==='asset'?'Asset':'Liability')+'</small></div><strong>'+money(a.balance)+'</strong><button class="button ghost" data-plan-action="asset" data-id="'+a.id+'">Edit</button><button class="button ghost" data-plan-action="deleteAsset" data-id="'+a.id+'">×</button></div>').join('');
   const plans=[...p.planned].sort((a,b)=>a.date.localeCompare(b.date));
   host.innerHTML='<div class="finance-planning-grid">'+
-  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">NET WORTH</p><h2>'+money(net)+'</h2><p class="small">Latest active investment balances + other assets − liabilities</p></div><button class="button primary" data-plan-action="snapshot">Save snapshot</button></div><div class="finance-kpis"><div><span>Investments</span><strong>'+money(totals.investments)+'</strong></div><div><span>Other assets</span><strong>'+money(totals.assets)+'</strong></div><div><span>Liabilities</span><strong>'+money(totals.liabilities)+'</strong></div></div>'+
+  '<article class="panel finance-panel"><div class="finance-panel-head"><div><p class="eyebrow">NET WORTH</p><h2>'+money(net)+'</h2><p class="small">Latest recorded investment balances + other assets − liabilities</p></div><button class="button primary" data-plan-action="snapshot">Save snapshot</button></div><div class="finance-kpis"><div><span>Investments</span><strong>'+money(totals.investments)+'</strong></div><div><span>Other assets</span><strong>'+money(totals.assets)+'</strong></div><div><span>Liabilities</span><strong>'+money(totals.liabilities)+'</strong></div></div>'+
   (snapshots.length>=2?projectionGraph(snapshots):'<p class="small">Save dated snapshots to build your net worth history.</p>')+
   '<div class="finance-list">'+assetRows+'</div><button class="button ghost" data-plan-action="asset">+ Add asset or liability</button>'+
   (snapshots.length?'<details><summary>Snapshot history ('+snapshots.length+')</summary>'+[...snapshots].reverse().map(r=>'<div class="finance-list-row"><span>'+r.date+'</span><strong>'+money(r.value)+'</strong><button class="button ghost" data-plan-action="deleteSnapshot" data-id="'+r.id+'">×</button></div>').join('')+'</details>':'')+'</article>'+
@@ -6134,8 +6146,8 @@ function initializeFinancialPlanning(){
       financeEditDialog(id?'Edit planned expense':'Plan a major expense',financeField('Name','name',r.name,'text','required maxlength="100"')+financeField('Date','date',r.date,'date','required')+financeField('Target cost','target',r.target,'number','min="0" step=".01" required')+financeField('Allocated so far','allocated',r.allocated,'number','min="0" step=".01" required')+'<label><input type="checkbox" name="completed" '+(r.completed?'checked':'')+'> Completed</label>',v=>{if(!v.name.trim()||!safeDateId(v.date))return false;const next={id:id||crypto.randomUUID(),name:v.name.trim(),date:v.date,target:num(v.target),allocated:num(v.allocated),completed:v.completed==='on'};p.planned=p.planned.filter(x=>x.id!==next.id).concat(next);});
     }else if(action==='projection'||action==='projectionActual'){
       let c=p.projection||{starting:latestPortfolioTotal(),monthly:0,annual:5,inflation:2.5,targetYear:new Date().getFullYear()+20,includePlans:true};
-      if(action==='projectionActual'){const months=data.months.filter(m=>m.id<currentMonthKey()&&monthHasData(m)).slice(-12);c={...c,starting:latestPortfolioTotal(),monthly:Math.max(0,months.length?round(months.reduce((n,m)=>n+total(m).saved,0)/months.length):0)};}
-      financeEditDialog('Projection assumptions',financeField('Starting portfolio','starting',c.starting,'number','min="0" step=".01" required')+financeField('Monthly contribution','monthly',c.monthly,'number','min="0" step=".01" required')+financeField('Annual return (%)','annual',c.annual,'number','min="-20" max="30" step=".1" required')+financeField('Inflation (%)','inflation',c.inflation,'number','min="0" max="15" step=".1" required')+financeField('Target year','targetYear',c.targetYear,'number','min="'+new Date().getFullYear()+'" max="'+(new Date().getFullYear()+60)+'" step="1" required')+'<label><input type="checkbox" name="includePlans" '+(c.includePlans?'checked':'')+'> Include planned expenses</label>',v=>{p.projection={starting:num(v.starting),monthly:num(v.monthly),annual:num(v.annual),inflation:num(v.inflation),targetYear:Number(v.targetYear),includePlans:v.includePlans==='on'};});
+      if(action==='projectionActual'){const months=data.months.filter(m=>m.id<currentMonthKey()&&monthHasData(m)).slice(-12);c={...c,starting:latestPortfolioTotal(),monthly:months.length?round(months.reduce((n,m)=>n+total(m).saved,0)/months.length):0};}
+      financeEditDialog('Projection assumptions',financeField('Starting portfolio','starting',c.starting,'number','min="0" step=".01" required')+financeField('Monthly contribution / withdrawal','monthly',c.monthly,'number','step=".01" required')+financeField('Annual return (%)','annual',c.annual,'number','min="-20" max="30" step=".1" required')+financeField('Inflation (%)','inflation',c.inflation,'number','min="0" max="15" step=".1" required')+financeField('Target year','targetYear',c.targetYear,'number','min="'+new Date().getFullYear()+'" max="'+(new Date().getFullYear()+60)+'" step="1" required')+'<label><input type="checkbox" name="includePlans" '+(c.includePlans?'checked':'')+'> Include planned expenses</label>',v=>{p.projection={starting:num(v.starting),monthly:num(v.monthly),annual:num(v.annual),inflation:num(v.inflation),targetYear:Number(v.targetYear),includePlans:v.includePlans==='on'};});
     }else if(action==='importTravel'){
       const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
       input.onchange=async()=>{try{if(!financialOwner())return;const file=input.files[0];if(!file||file.size>100000)return;const imported=JSON.parse(await file.text());if(imported.format!=='estuary-historical-travel'||!imported.historicTravel)throw Error('Invalid private travel file');const clean=normalizeSettings({historicTravel:imported.historicTravel}).historicTravel;if(!Object.keys(clean).length)throw Error('No valid years');if(!confirm('Import '+Object.keys(clean).length+' historical travel totals into your private budget?'))return;data.settings.historicTravel={...data.settings.historicTravel,...clean};persistPlanning();}catch(error){alert(error.message);}};input.click();

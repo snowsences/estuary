@@ -1,0 +1,32 @@
+name: Estuary checks
+on:
+  pull_request:
+  push:
+    branches: [main, estuary-reliability-upgrade]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check app.js && node --check sw.js && node --check core/finance.js
+      - run: node --test tests/*.test.cjs
+      - run: cd vendor/firebase/12.18.0 && sha256sum -c SHA256SUMS
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Audit the pinned Firebase distribution and its dependency graph
+        run: |
+          mkdir -p /tmp/estuary-audit
+          cd /tmp/estuary-audit
+          npm init -y
+          npm install --package-lock-only --ignore-scripts --save-exact firebase@12.18.0
+          npm audit --omit=dev --audit-level=high

@@ -1,39 +1,25 @@
-// Network-first service worker: always load the latest files when online, and fall back to the
-// last copies only when offline. Other origins (Firebase, Google Fonts) are left to the network.
-const CACHE = 'estuary-offline-v1';
-
-self.addEventListener('install', () => self.skipWaiting());
-
-self.addEventListener('activate', event =>
-  event.waitUntil(
-    (async () => {
-      for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
-      await self.clients.claim();
-    })(),
-  ),
-);
-
-self.addEventListener('fetch', event => {
-  const { request } = event;
-  const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
-  const navigation = request.mode === 'navigate';
-  // One cache entry per file: pages share the app shell, and ?v= query strings are ignored.
-  const key = navigation ? new URL('./', self.registration.scope).href : url.origin + url.pathname;
-  event.respondWith(
-    (async () => {
-      const cache = await caches.open(CACHE);
-      try {
-        const response = navigation
-          ? await fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' })
-          : await fetch(request, { cache: 'no-cache' });
-        if (response.ok) await cache.put(key, response.clone());
-        return response;
-      } catch (error) {
-        const cached = await cache.match(key);
-        if (cached) return cached;
-        throw error;
-      }
-    })(),
-  );
+// Estuary-only caches. Each release has a complete, versioned offline shell.
+const RELEASE=138, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
+const SHELL=['./','styles.css?v=138','app.js?v=138','core/finance.js?v=138','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
+const root=new URL('./',self.registration.scope);
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const cache=await caches.open(CACHE);
+ try{await cache.addAll(SHELL.map(p=>new Request(new URL(p,root),{cache:'reload'})));await self.skipWaiting();}
+ catch(error){await caches.delete(CACHE);throw error;}
+})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+ // Retain old versioned Estuary shells for existing clients. Never touch another app.
+ await self.clients.claim();
+})()));
+self.addEventListener('fetch',event=>{
+ const req=event.request,url=new URL(req.url);
+ if(req.method!=='GET'||url.origin!==root.origin||!url.pathname.startsWith(root.pathname))return;
+ if(url.searchParams.has('_estuary_release')){event.respondWith(fetch(req,{cache:'no-store'}));return;}
+ if(req.mode==='navigate'){event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(root.href))||fetch(req);})());return;}
+ event.respondWith((async()=>{
+  const c=await caches.open(CACHE),hit=await c.match(req);if(hit)return hit;
+  // Old documents may still reference previous versioned assets.
+  if(url.searchParams.has('v')){for(const name of (await caches.keys()).filter(k=>k.startsWith(PREFIX)&&k!==CACHE)){const old=await (await caches.open(name)).match(req);if(old)return old;}}
+  return fetch(req);
+ })());
 });
