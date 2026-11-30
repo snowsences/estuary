@@ -1217,9 +1217,9 @@ function subscribeFirebase() {
         if(Array.isArray(snapshot.docs)){const collection=ref.path.split('/').at(-1);for(const k of remoteBaselines.keys())if(k.startsWith(collection+'/'))remoteBaselines.delete(k);for(const d of snapshot.docs)if(collection!=='todos'||isEstuaryTodoId(d.id))remoteBaselines.set(collection+'/'+d.id,d.data());baselineCollections.add(collection);}
         else {const collection=ref.path.split('/').at(-2),id=ref.path.split('/').at(-1);if(snapshot.exists())remoteBaselines.set(collection+'/'+id,snapshot.data());else remoteBaselines.delete(collection+'/'+id);baselineCollections.add(collection);}
       }
-      else if(snapshot.metadata.fromCache)confirmedFinanceRefs.delete(ref.path);
+      else {confirmedFinanceRefs.delete(ref.path);if(Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));}
       // Never replace the existing local ledger with a partial cache snapshot.
-      if(!snapshot.metadata.fromCache){try{if(snapshotBlocked()&&Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));callback(snapshot);}catch(error){confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);console.error('Snapshot not applied; previous data retained',error);}}
+      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){try{if(snapshotBlocked()&&Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));callback(snapshot);}catch(error){confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);console.error('Snapshot not applied; previous data retained',error);}}
       financialStatus();
     },error=>{confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);financialStatus();if(onError)onError(error);else console.error('Financial listener failed',error);});
   };
@@ -2637,28 +2637,30 @@ function setupBackupTools() {
     document.getElementById('restoreBackupFile').click();
   document.getElementById('restoreBackupFile').addEventListener('change', restoreBackup);
 }
+// Portable encrypted file format. Verify by decrypting the actual bytes before reporting success.
+async function encodePortableBackup(backupData,password){
+  if(!password||!crypto.subtle)throw Error('A password and Web Crypto are required');
+  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  const key=await backupKey(password,salt),plain=new TextEncoder().encode(JSON.stringify({data:backupData,exportedAt:new Date().toISOString()}));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,plain);
+  return JSON.stringify({format:'estuary-encrypted-backup',version:1,kdf:'PBKDF2-SHA-256',iterations:150000,salt:bytesToBase64(salt),iv:bytesToBase64(iv),ciphertext:bytesToBase64(new Uint8Array(cipher))});
+}
+async function decodePortableBackup(payload,password){
+  if(!payload||!['estuary-encrypted-backup',legacyPrefix+'-encrypted-backup'].includes(payload.format)||payload.version!==1||payload.kdf!=='PBKDF2-SHA-256'||payload.iterations!==150000)throw Error('Unsupported encrypted backup format');
+  const salt=base64ToBytes(payload.salt),iv=base64ToBytes(payload.iv);
+  if(salt.length!==16||iv.length!==12)throw Error('Invalid encrypted backup');
+  const key=await backupKey(password,salt),plain=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,base64ToBytes(payload.ciphertext));
+  const record=JSON.parse(new TextDecoder().decode(plain));if(!Array.isArray(record.data?.months)||!Array.isArray(record.data?.entries))throw Error('Invalid decrypted ledger');
+  return record.data;
+}
 async function downloadBackup(sourceData) {
   const backupData=sourceData&&Array.isArray(sourceData.months)?sourceData:data;
   if (!crypto.subtle) return notifyFinance('This browser cannot create encrypted backups.');
   const password = await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password'});
   if (!password) return false;
-  const salt = crypto.getRandomValues(new Uint8Array(16)),
-    iv = crypto.getRandomValues(new Uint8Array(12)),
-    key = await backupKey(password, salt),
-    plain = new TextEncoder().encode(JSON.stringify({ data:backupData, exportedAt: new Date().toISOString() })),
-    cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain),
-    payload = {
-      format: 'estuary-encrypted-backup',
-      version: 1,
-      kdf: 'PBKDF2-SHA-256',
-      iterations: 150000,
-      salt: bytesToBase64(salt),
-      iv: bytesToBase64(iv),
-      ciphertext: bytesToBase64(new Uint8Array(cipher)),
-    },
-    blob = new Blob([JSON.stringify(payload)], { type: 'application/json' }),
-    name = `estuary-backup-${localDateKey()}.json`,
-    file = new File([blob], name, { type: 'application/json' });
+  const snapshot=structuredClone(backupData),encoded=await encodePortableBackup(snapshot,password);
+  if(canonical(await decodePortableBackup(JSON.parse(encoded),password))!==canonical(snapshot))throw Error('Backup verification failed');
+  const blob=new Blob([encoded],{type:'application/json'}),name=`estuary-backup-${localDateKey()}.json`,file=new File([blob],name,{type:'application/json'});
   const download = () => {
     const url = URL.createObjectURL(blob),
       link = document.createElement('a');
@@ -2709,11 +2711,7 @@ async function restoreBackup(event) {
     let restored;
     if(payload.format==='estuary-encrypted-backup'||payload.format===legacyPrefix+'-encrypted-backup'){
       const password=await financePrompt('Unlock backup','Enter this backup’s password.',{type:'password'});if(!password)return;
-      const salt=base64ToBytes(payload.salt),iv=base64ToBytes(payload.iv);
-      if(salt.length!==16||iv.length!==12||payload.version!==1)throw Error('Unsupported backup');
-      const key=await backupKey(password,salt);
-      const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,base64ToBytes(payload.ciphertext));
-      restored=JSON.parse(new TextDecoder().decode(plain)).data;
+      restored=await decodePortableBackup(payload,password);
     }else restored=payload.data;
     if(!Array.isArray(restored?.months)||!Array.isArray(restored?.entries))throw Error('Invalid backup');
     for(const k of ['months','entries','extraIncome','investments','accounts','todos']){const list=restored[k];if(Array.isArray(list)){const ids=list.map(r=>r?.id).filter(Boolean);if(new Set(ids).size!==ids.length)throw Error('Duplicate record IDs in '+k+'; restore canceled');}}

@@ -56,3 +56,9 @@ test('another tab is blocked without changing the first tab ledger',async({page,
  await expect.poll(()=>page.evaluate(()=>window.EstuaryStore?.current?.data?.entries?.length)).toBe(1);
  await second.close();
 });
+
+test('portable backup round trip verifies all financial records and rejects wrong passwords',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const result=await page.evaluate(async()=>{const original=structuredClone(data),password='synthetic-test-password',text=await encodePortableBackup(original,password),payload=JSON.parse(text),restored=await decodePortableBackup(payload,password);let wrongRejected=false,tamperRejected=false;try{await decodePortableBackup(payload,'wrong');}catch(_){wrongRejected=true;}try{const bytes=base64ToBytes(payload.ciphertext);bytes[0]^=1;await decodePortableBackup({...payload,ciphertext:bytesToBase64(bytes)},password);}catch(_){tamperRejected=true;}return {equal:canonical(original)===canonical(restored),wrongRejected,tamperRejected};});
+ expect(result).toEqual({equal:true,wrongRejected:true,tamperRejected:true});
+});
