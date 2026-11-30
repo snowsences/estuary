@@ -551,13 +551,7 @@ function normalizeAppData(value) {
     settings,
   };
 }
-let storedData = null;
-try {
-  storedData = JSON.parse(localStorage.getItem(key) || 'null');
-} catch (error) {
-  try { const raw=localStorage.getItem(key); if(raw!==null) localStorage.setItem('estuary-recovery-invalid-v1',raw); } catch (_) { /* leave the original intact */ }
-  console.warn('Invalid local budget data; retained recovery copy where possible.', error);
-}
+let storedData = EstuaryStore.current?.data || null;
 let data = normalizeAppData(storedData || starter);
 const currentYear = new Date().getFullYear();
 function ensureYear(year) {
@@ -582,11 +576,20 @@ ensureYear(currentYear + 1);
 data.months.sort((a, b) => a.id.localeCompare(b.id));
 let active = data.months.find(month => month.id.startsWith(String(currentYear)))?.id || data.months.at(-1).id,
   selectedYear = String(currentYear);
-let localSaveFailed = false;
-const save = () => {
-  try { localStorage.setItem(key, JSON.stringify(data)); localSaveFailed = false; return true; }
-  catch (error) { localSaveFailed = true; console.error('Local save failed', error); const status = document.getElementById('notice'); if (status) { status.textContent = 'Local storage is full or unavailable. Export a backup before closing.'; status.classList.remove('hidden'); } return false; }
-};
+let localSaveFailed = false, pendingPersist = null;
+function persistFinanceNow(){
+  if(!financialOwner())return Promise.resolve(false);
+  if(pendingPersist)return pendingPersist;
+  pendingPersist=Promise.resolve().then(()=>{
+    pendingPersist=null;
+    return EstuaryStore.persist({data,queue:financialQueue,audit:financialAuditLog,baselines:[...remoteBaselines.entries()],confirmed:[...baselineCollections]},financialQueue.length===0&&confirmedFinanceRefs.size===10);
+  }).then(()=>{localSaveFailed=false;return true;}).catch(error=>{
+    localSaveFailed=true;console.error('Local save failed',error);financialStatus();
+    const notice=document.getElementById('notice');if(notice){notice.textContent='Private storage write failed. Keep this app open and export a backup.';notice.classList.remove('hidden');}return false;
+  });
+  return pendingPersist;
+}
+const save=()=>persistFinanceNow();
 
 // Motion is skipped entirely when the device asks for reduced motion.
 const motionOK = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -919,25 +922,33 @@ syncSettings = async () => { await syncGeneralSettingsOnly(); };
 // record, not from a stale local month; each record and all affected months
 // are committed in one transaction. Replaying a completed operation is harmless.
 const financialQueueKey = 'estuary-financial-queue-v1';
-let financialQueue = [];
-try { const parsed = JSON.parse(localStorage.getItem(financialQueueKey)||'[]'); if(Array.isArray(parsed)) financialQueue=parsed; } catch(error){console.error(error);}
+let financialQueue = EstuaryStore.current?.queue || [];
+let financialAuditLog=EstuaryStore.current?.audit||[];
+const remoteBaselines=new Map(EstuaryStore.current?.baselines||[]),baselineCollections=new Set(EstuaryStore.current?.confirmed||[]);
+let conflictMessage='';
+const auditOperation=(op,status)=>{financialAuditLog.push({operation:op.operationId||'',collection:op.collection||'months',record:op.id,kind:op.kind,status,date:new Date().toISOString()});if(financialAuditLog.length>3000)financialAuditLog=financialAuditLog.slice(-3000);};
+
 let financialDraining = false, financialFailed = false, financialReady = false, restoringFinance = false;
 const confirmedFinanceRefs=new Set(), failedFinanceRefs=new Set();
 const financialOwner = () => firebaseClient && firebaseUser?.uid === ownerUid;
-function financialQueueSave(){
-  try { localStorage.setItem(financialQueueKey,JSON.stringify(financialQueue)); return true; }
-  catch(error){ console.error(error); financialFailed=true; firebaseStatusMessage('Pending changes could not be saved locally. Keep Estuary open and export a backup.'); return false; }
-}
+function financialQueueSave(){return persistFinanceNow();}
 function financialStatus(){
   const el=document.getElementById('financialSyncStatus');
   if(!el)return;
   const retry=document.getElementById('retryFinancialSync');
   if(retry)retry.classList.toggle('hidden',!financialFailed||!financialQueue.length);
-  el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?'Sync needs attention · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':failedFinanceRefs.size?'Cloud sync needs attention · '+failedFinanceRefs.size+' collections':financialReady&&confirmedFinanceRefs.size===10?'All financial changes synced':'Connecting · '+confirmedFinanceRefs.size+'/10 sources';
+  el.textContent=localSaveFailed?'Local save failed · export a backup':financialFailed?(conflictMessage||'Sync needs attention')+' · '+financialQueue.length+' pending':financialQueue.length?(navigator.onLine?'Syncing':'Offline · saved locally')+' · '+financialQueue.length+' pending':failedFinanceRefs.size?'Cloud sync needs attention · '+failedFinanceRefs.size+' collections':financialReady&&confirmedFinanceRefs.size===10?'All financial changes synced':'Connecting · '+confirmedFinanceRefs.size+'/10 sources';
 }
 function enqueueFinancial(op){
   if(!financialOwner())return Promise.resolve(false);
-  financialQueue.push({...JSON.parse(JSON.stringify(op)),uid:firebaseUser.uid});
+  const record={...JSON.parse(JSON.stringify(op)),uid:firebaseUser.uid,operationId:crypto.randomUUID()};
+  const collection=record.collection||'months',path=collection+'/'+record.id;
+  if(record.kind!=='cashOffset'&&baselineCollections.has(collection)){
+    let expected=remoteBaselines.get(path)||null;
+    for(const queued of financialQueue.filter(o=>(o.collection||'months')===collection&&o.id===record.id))expected=predictedRecord(expected,queued);
+    record.expected=expected;
+  }
+  financialQueue.push(record);auditOperation(record,'queued');
   financialQueueSave();financialStatus();
   return drainFinancialQueue();
 }
@@ -954,14 +965,43 @@ function ledgerDeltas(previous,next,kind){
   }
   return result;
 }
+const canonical=v=>v===undefined?'undefined':JSON.stringify(v,(_,value)=>value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
+const equalRecord=(a,b)=>canonical(a)===canonical(b);
+function mergeFields(a,b){if(!b||typeof b!=='object'||Array.isArray(b))return b;const out={...(a&&typeof a==='object'&&!Array.isArray(a)?a:{})};for(const [k,v] of Object.entries(b))out[k]=mergeFields(out[k],v);return out;}
+function sameFields(a,b,patch){if(!patch||typeof patch!=='object'||Array.isArray(patch))return equalRecord(a,b);return Object.keys(patch).filter(k=>k!=='updatedAt').every(k=>sameFields(a?.[k],b?.[k],patch[k]));}
+function predictedRecord(old,op){if(op.kind==='delete'||(op.kind==='ledger'&&!op.value))return null;if(op.kind==='monthPatch'||(op.kind==='set'&&op.merge))return mergeFields(old,op.value);if(op.kind==='cashOffset')return old;return op.value;}
+function assertExpected(op,actual,normalize){
+ if(!Object.hasOwn(op,'expected'))return;
+ const expected=op.expected;
+ const eq=(a,b)=>normalize?equalRecord(a?normalize(a,op.id):null,b?normalize(b,op.id):null):equalRecord(a,b);
+ const merged=op.kind==='monthPatch'||(op.kind==='set'&&op.merge);
+ if(merged?sameFields(actual,expected,op.value):eq(actual,expected))return;
+ const error=Error('Remote record changed after your edit. Pending changes retained; export a backup and review on the other device.');error.name='FinanceConflict';throw error;
+}
 async function commitFinancial(op){
   const fb=firebaseClient,uid=op.uid,ref=(collection,id)=>fb.doc(fb.db,'users',uid,collection,id);
-  if(op.kind==='set')return fb.setDoc(ref(op.collection,op.id),op.value,{merge:!!op.merge});
-  if(op.kind==='delete')return fb.deleteDoc(ref(op.collection,op.id));
+  if(op.kind==='set'||op.kind==='delete')return fb.runTransaction(fb.db,async tx=>{
+    const target=ref(op.collection,op.id),snap=await tx.get(target),actual=snap.exists()?snap.data():null;
+    const desired=op.kind==='delete'?null:op.value;
+    if(op.kind==='set'&&op.merge?actual&&sameFields(actual,desired,desired):equalRecord(actual,desired))return actual;
+    assertExpected(op,actual);
+    if(op.kind==='delete'){tx.delete(target);return null;}
+    tx.set(target,op.value,{merge:!!op.merge});return op.merge?mergeFields(actual,op.value):op.value;
+  });
+  if(op.kind==='cashOffset')return fb.runTransaction(fb.db,async tx=>{
+    const target=ref('months',op.id),snap=await tx.get(target),raw=snap.exists()?snap.data():freshMonth(op.id);
+    const ids=Array.isArray(raw.estuaryOffsetOperations)?raw.estuaryOffsetOperations:[];
+    if(ids.includes(op.operationId))return raw;
+    const value={cashOffset:round(num(raw.cashOffset)+op.amount),estuaryOffsetOperations:[...ids,op.operationId],updatedAt:new Date().toISOString()};
+    tx.set(target,value,{merge:true});return mergeFields(raw,value);
+  });
   if(op.kind==='monthPatch')return fb.runTransaction(fb.db,async tx=>{
     const target=ref('months',op.id),snap=await tx.get(target);
-    const remote=cleanMonth(snap.exists()?snap.data():freshMonth(op.id));
-    tx.set(target,{...remote,...op.value,updatedAt:new Date().toISOString()},{merge:true});
+    const raw=snap.exists()?snap.data():null;
+    if(raw&&sameFields(raw,op.value,op.value))return raw;
+    assertExpected(op,raw);
+    const value={...op.value,updatedAt:new Date().toISOString()};
+    tx.set(target,value,{merge:true});return mergeFields(raw||freshMonth(op.id),value);
   });
   if(op.kind!=='ledger')throw Error('Unknown pending operation');
   return fb.runTransaction(fb.db,async tx=>{
@@ -971,6 +1011,8 @@ async function commitFinancial(op){
     if(existing.exists()&&!previous)throw Error('Invalid remote transaction');
     const next=op.value?normalize(op.value,op.id):null;
     if(op.value&&!next)throw Error('Invalid local transaction');
+    if(equalRecord(previous,next))return existing.exists()?existing.data():null;
+    assertExpected(op,existing.exists()?existing.data():null,normalize);
     const deltas=ledgerDeltas(previous,next,op.collection);
     const months=[];
     for(const [id,fields] of deltas){
@@ -988,19 +1030,24 @@ async function commitFinancial(op){
       tx.set(monthRef,{...remote,updatedAt:new Date().toISOString()},{merge:true});
     }
     if(next)tx.set(target,next);else if(existing.exists())tx.delete(target);
+    return next;
   });
 }
 async function drainFinancialQueue(){
   if(financialDraining||!financialReady||!financialOwner()||!navigator.onLine||restoringFinance)return false;
-  financialDraining=true;financialFailed=false;financialStatus();
+  financialDraining=true;financialFailed=false;conflictMessage='';financialStatus();
   let changed=false;
   try{
     while(financialQueue.length&&financialOwner()&&navigator.onLine){
       const op=financialQueue[0];
       if(op.uid!==firebaseUser.uid)throw Error('Pending changes belong to a different account');
-      await commitFinancial(op);financialQueue.shift();financialQueueSave();changed=true;
+      if(!await financialQueueSave())throw Error('Pending operation is not durably stored');
+      const result=await commitFinancial(op);const key=(op.collection||'months')+'/'+op.id;
+      if(result===null)remoteBaselines.delete(key);else if(result)remoteBaselines.set(key,result);
+      financialQueue.shift();auditOperation(op,'synced');
+      if(!await financialQueueSave()){financialQueue.unshift(op);throw Error('Cloud acknowledgement could not be durably stored');}changed=true;
     }
-  }catch(error){financialFailed=true;console.error('Pending financial operation failed',error);firebaseStatusMessage('Financial changes pending. Retry when online.');}
+  }catch(error){financialFailed=true;conflictMessage=error.name==='FinanceConflict'?'Conflict: remote edit needs review':'';console.error('Pending financial operation failed',error);firebaseStatusMessage('Financial changes pending. Retry when online.');}
   finally{financialDraining=false;financialStatus();if(changed&&!financialQueue.length&&financialOwner())subscribeFirebase();}
   return !financialQueue.length;
 }
@@ -1018,21 +1065,7 @@ async function syncMonth(month,fields){
   const clean=cleanMonth(month),patch=Object.fromEntries(fields.filter(f=>Object.hasOwn(clean,f)).map(f=>[f,clean[f]]));
   return enqueueFinancial({kind:'monthPatch',id:month.id,value:patch});
 }
-async function addCloudCashOffset(monthId, amount) {
-  if (!firebaseClient || !firebaseUser) return;
-  const monthRef = firebaseClient.doc(firebaseClient.db, ...firebasePath('months'), monthId);
-  try {
-    await firebaseClient.runTransaction(firebaseClient.db, async transaction => {
-      const snapshot = await transaction.get(monthRef),
-        remote = cleanMonth(snapshot.exists() ? snapshot.data() : freshMonth(monthId));
-      remote.cashOffset = round(remote.cashOffset + amount);
-      transaction.set(monthRef, { ...remote, updatedAt: new Date().toISOString() });
-    });
-  } catch (error) {
-    console.error(error);
-    firebaseStatusMessage('Could not sync this cash offset yet. It remains saved on this device.');
-  }
-}
+async function addCloudCashOffset(monthId,amount){return enqueueFinancial({kind:'cashOffset',id:monthId,amount:round(amount)});}
 async function syncExtraIncomeRecord(entry) {
   if (!firebaseClient || !firebaseUser) return;
   await firebaseClient.setDoc(
@@ -1076,6 +1109,7 @@ async function syncTodoRecord(entry) {
   todoSyncFailures.delete(entry.id);
   updateTodoSyncStatus();
   try {
+    if(!await persistFinanceNow())throw Error('To-do not durably saved');
     await firebaseClient.setDoc(
       firebaseClient.doc(firebaseClient.db, ...firebasePath('todos'), entry.id),
       record,
@@ -1126,7 +1160,9 @@ async function deleteCloudAccount(id){return queueRecord('accounts',id,null);}
 async function migrateLocalData() {
   const monthsCollection = firebaseClient.collection(firebaseClient.db, ...firebasePath('months')),
     existing = await firebaseClient.getDocs(monthsCollection);
+  if(existing.metadata.fromCache)throw Error('Cloud months not confirmed; refusing to seed');
   if (!existing.empty) return false;
+  for(const name of ['expenses','extraIncome','investments','investmentBalances','accounts']){const snap=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath(name)));if(snap.metadata.fromCache||!snap.empty)throw Error('Cloud is not confirmed empty; refusing migration');}
   await syncSettings();
   await syncFinanceNotes();
   await syncInvestmentSettings();
@@ -1194,10 +1230,15 @@ function reconcileCurrentMonthGroceriesFromHistory() {
 function subscribeFirebase() {
   stopFirebaseListeners();
   confirmedFinanceRefs.clear();failedFinanceRefs.clear();
+  let frame=0;const scheduleFinanceRender=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});};
   const listen=(ref,options,callback,onError)=>{
     if(typeof options==='function'){onError=callback;callback=options;options={};}
     return firebaseClient.onSnapshot(ref,{...options,includeMetadataChanges:true},snapshot=>{
-      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){confirmedFinanceRefs.add(ref.path);failedFinanceRefs.delete(ref.path);}
+      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){
+        confirmedFinanceRefs.add(ref.path);failedFinanceRefs.delete(ref.path);
+        if(Array.isArray(snapshot.docs)){const collection=ref.path.split('/').at(-1);for(const k of remoteBaselines.keys())if(k.startsWith(collection+'/'))remoteBaselines.delete(k);for(const d of snapshot.docs)remoteBaselines.set(collection+'/'+d.id,d.data());baselineCollections.add(collection);}
+        else {const collection=ref.path.split('/').at(-2),id=ref.path.split('/').at(-1);if(snapshot.exists())remoteBaselines.set(collection+'/'+id,snapshot.data());else remoteBaselines.delete(collection+'/'+id);baselineCollections.add(collection);}
+      }
       else if(snapshot.metadata.fromCache)confirmedFinanceRefs.delete(ref.path);
       // Never replace the existing local ledger with a partial cache snapshot.
       if(!snapshot.metadata.fromCache)callback(snapshot);
@@ -1261,7 +1302,7 @@ function subscribeFirebase() {
       firebaseSettingsReady = !snapshot.metadata.fromCache;
       maybeLockSavedMonths();
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1277,7 +1318,7 @@ function subscribeFirebase() {
       setFinanceNotesValues(notes);
       lastSavedFinanceNotes = [...notes];
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1292,7 +1333,7 @@ function subscribeFirebase() {
         investmentAccounts: remote.investmentAccounts,
       }).investmentAccounts;
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1317,7 +1358,7 @@ function subscribeFirebase() {
       maybeLockSavedMonths();
       reconcileCurrentMonthGroceriesFromHistory();
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1333,7 +1374,7 @@ function subscribeFirebase() {
       if (!snapshot.metadata.fromCache) firebaseEntriesConfirmed = true;
       reconcileCurrentMonthGroceriesFromHistory();
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1345,7 +1386,7 @@ function subscribeFirebase() {
         .filter(Boolean)
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1400,7 +1441,7 @@ function subscribeFirebase() {
         );
       migrated.forEach(migrateLegacyInvestmentBalanceRecord);
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1412,7 +1453,7 @@ function subscribeFirebase() {
           .filter(Boolean)
           .sort((a, b) => String(a.date).localeCompare(String(b.date)));
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
   firebaseUnsubscribers.push(
@@ -1428,7 +1469,7 @@ function subscribeFirebase() {
         .filter(Boolean)
         .sort((a, b) => String(a.name).localeCompare(String(b.name)));
       save();
-      render();
+      scheduleFinanceRender();
     }),
   );
 }
@@ -1439,9 +1480,8 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refreshSavedLocks();
 });
 window.setInterval(refreshSavedLocks, 60 * 60 * 1000);
-function clearPrivateLocalData() {
-  localStorage.removeItem(key);
-  if(!financialQueue.length)localStorage.removeItem(financialQueueKey);
+async function clearPrivateLocalData() {
+  if(!financialQueue.length){await EstuaryStore.clear();financialAuditLog=[];remoteBaselines.clear();baselineCollections.clear();storedData=null;}
   data = normalizeAppData(starter);
   ensureYear(currentYear);
   ensureYear(currentYear + 1);
@@ -1463,7 +1503,7 @@ async function onFirebaseUser(user) {
   if (!user) {
     stopFirebaseListeners();
     if (clearPrivateDataAfterAuthChange) {
-      clearPrivateLocalData();
+      await clearPrivateLocalData();
       clearPrivateDataAfterAuthChange = false;
     }
     firebaseStatusMessage('Firebase connected. Sign in with Google to sync your private budget.');
@@ -1478,6 +1518,7 @@ async function onFirebaseUser(user) {
   }
   firebaseStatusMessage('Syncing as ' + (user.email || 'your Google account') + '…');
   try {
+    if(!navigator.onLine&&storedData){financialReady=true;subscribeFirebase();financialStatus();return;}
     const moved = financialQueue.length ? false : await migrateLocalData();
     if(!financialQueue.length){await loadFinanceNotes();await loadInvestmentSettings();}
     financialReady=true;
@@ -1532,18 +1573,20 @@ async function signInFirebase() {
 }
 async function signOutFirebase() {
   if (!firebaseClient) return;
-  if(financialQueue.length){alert('Some financial changes are still pending. Reconnect and sync them before signing out.');return;}
+  if(financialQueue.length||data.todos.some(r=>r.pendingSync)){alert('Some changes are still pending. Reconnect and sync them before signing out.');return;}
+  if(!await persistFinanceNow()){alert('Local changes could not be saved. Export a backup before signing out.');return;}
   clearPrivateDataAfterAuthChange = true;
   await firebaseClient.signOut(firebaseClient.auth);
   stopFirebaseListeners();
   firebaseUser = null;
   if (clearPrivateDataAfterAuthChange) {
-    clearPrivateLocalData();
+    await clearPrivateLocalData();
     clearPrivateDataAfterAuthChange = false;
   }
   render();
 }
 window.addEventListener('firebase-sdk-ready', connectFirebase);
+if(window.EstuaryFirebase)queueMicrotask(connectFirebase);
 function addCashOffset(monthId) {
   const amount = num(prompt('Bulk cash received that should reduce this month’s expenses:'));
   if (amount > 0) {
@@ -2647,14 +2690,15 @@ function setupBackupTools() {
     document.getElementById('restoreBackupFile').click();
   document.getElementById('restoreBackupFile').addEventListener('change', restoreBackup);
 }
-async function downloadBackup() {
+async function downloadBackup(sourceData) {
+  const backupData=sourceData&&Array.isArray(sourceData.months)?sourceData:data;
   if (!crypto.subtle) return alert('This browser cannot create encrypted backups.');
   const password = prompt('Choose a password for this backup. You will need it to restore the file.');
   if (!password) return false;
   const salt = crypto.getRandomValues(new Uint8Array(16)),
     iv = crypto.getRandomValues(new Uint8Array(12)),
     key = await backupKey(password, salt),
-    plain = new TextEncoder().encode(JSON.stringify({ data, exportedAt: new Date().toISOString() })),
+    plain = new TextEncoder().encode(JSON.stringify({ data:backupData, exportedAt: new Date().toISOString() })),
     cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain),
     payload = {
       format: 'estuary-encrypted-backup',
@@ -5896,6 +5940,7 @@ function travelYearTotal(year, throughMonth = '12') {
       data.accounts = data.accounts.filter(item => item.id !== account.id);
       save();
       deleteCloudAccount(account.id);
+      offerFinanceUndo('Account deleted',()=>{if(!data.accounts.some(a=>a.id===account.id)){data.accounts.push(account);save();syncAccountRecord(account);render();}});
       render();
     }
   });
@@ -6138,7 +6183,8 @@ function initializeFinancialPlanning(){
     }else if(action==='deleteAsset'||action==='deletePlan'||action==='deleteSnapshot'){
       if(!confirm('Remove this record?'))return;
       const field=action==='deleteAsset'?'assets':action==='deletePlan'?'planned':'snapshots';
-      p[field]=p[field].filter(r=>r.id!==id);persistPlanning();
+      const removed=p[field].find(r=>r.id===id);p[field]=p[field].filter(r=>r.id!==id);persistPlanning();
+      if(removed)offerFinanceUndo('Planning record removed',()=>{const list=data.settings.planning[field];if(!list.some(r=>r.id===removed.id)){list.push(removed);persistPlanning();}});
     }else if(action==='snapshot'){
       const date=localDateKey(),totals=planningTotals(p);
       financeEditDialog('Save net worth snapshot',financeField('Date','date',date,'date','required')+financeField('Investments','investments',totals.investments,'number','min="0" step=".01" required')+financeField('Other assets','assets',totals.assets,'number','min="0" step=".01" required')+financeField('Liabilities','liabilities',totals.liabilities,'number','min="0" step=".01" required'),v=>{if(!safeDateId(v.date))return false;if(p.snapshots.some(r=>r.id===v.date)&&!confirm('Replace the existing snapshot on this date?'))return false;p.snapshots=p.snapshots.filter(r=>r.id!==v.date).concat({id:v.date,date:v.date,investments:num(v.investments),assets:num(v.assets),liabilities:num(v.liabilities)}).sort((a,b)=>a.date.localeCompare(b.date));});
