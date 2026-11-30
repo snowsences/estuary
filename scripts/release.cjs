@@ -6,7 +6,7 @@ const read = name => fs.readFileSync(path.join(root,name),'utf8');
 const sources = Object.fromEntries(names.map(name=>[name,read(name)]));
 const version = Number(sources['index.html'].match(/name="estuary-release" content="(\d+)"/)?.[1]);
 if (!Number.isSafeInteger(version)||version<1) throw Error('Missing release metadata');
-const pattern= /((?:styles\.css|app\.js|finance\.js|ledger\.js|projection\.js|storage\.js|bootstrap\.js|recovery\.js|financial-insights\.js|projection-worker\.js)\?v=)(\d+)/g;
+const pattern= /((?:styles\.css|app\.js|finance\.js|history-window\.js|ledger\.js|projection\.js|storage\.js|bootstrap\.js|recovery\.js|financial-insights\.js|projection-worker\.js)\?v=)(\d+)/g;
 const check = (src,v)=> {
  if (Number(src['sw.js'].match(/const RELEASE=(\d+)/)?.[1])!==v) throw Error('Service worker version mismatch');
  for (const [name,s] of Object.entries(src)) for (const m of s.matchAll(pattern)) if(Number(m[2])!==v) throw Error(name+': inconsistent '+m[0]);

@@ -2418,9 +2418,45 @@ function setupHistoryFilter() {
   });
 }
 // Renders `items` (each with a `month`) as month groups; `row` renders one item, `amount` gives its value.
-const historyRowLimits=new Map();
+const historyRowLimits=new Map(),historyWindowGroups=new Map();
+let historyWindowFrame=0;
+const windowedHistory=typeof ResizeObserver==='function'&&Boolean(window.EstuaryHistoryWindow);
+function scheduleHistoryWindows(){if(historyWindowFrame)return;historyWindowFrame=requestAnimationFrame(()=>{historyWindowFrame=0;refreshHistoryWindows();});}
+function refreshHistoryWindows(){
+ if(!tabVisible('history')||!windowedHistory)return;
+ const viewport=window.innerHeight;
+ for(const el of document.querySelectorAll('[data-history-window]')){
+  const group=historyWindowGroups.get(el.dataset.historyWindow);
+  if(!group||!el.getClientRects().length)continue;
+  const rows=el.querySelector('[data-window-rows]'),top=el.querySelector('[data-window-top]'),bottom=el.querySelector('[data-window-bottom]');
+  if(!rows||!top||!bottom)continue;
+  // Measure the previous window before changing its contents.
+  let measured=false;
+  for(const node of rows.children){const index=Number(node.dataset.windowIndex),height=node.getBoundingClientRect().height+6;if(height>6&&Math.abs(group.heights[index]-height)>1){group.heights[index]=height;measured=true;}}
+  if(measured)group.prefix=EstuaryHistoryWindow.prefix(group.heights);
+  const rect=el.getBoundingClientRect(),range=EstuaryHistoryWindow.range(group.prefix,-rect.top,viewport);
+  const active=document.activeElement?.closest('[data-window-index]');
+  if(active&&rows.contains(active)){const n=Number(active.dataset.windowIndex);if(n<range.start||n>=range.end){el.closest('.history-group')?.querySelector('.history-group-head')?.focus({preventScroll:true});}}
+  top.style.height=range.top+'px';bottom.style.height=range.bottom+'px';
+  if(group.element===el&&group.start===range.start&&group.end===range.end)continue;
+  group.element=el;group.start=range.start;group.end=range.end;
+  rows.innerHTML=group.items.slice(range.start,range.end).map(group.row).join('');
+  [...rows.children].forEach((node,index)=>{node.dataset.windowIndex=String(range.start+index);node.setAttribute('aria-posinset',String(range.start+index+1));node.setAttribute('aria-setsize',String(group.items.length));});
+  if(displayMode)applyDisplayMode();
+  if(rows.children.length)scheduleHistoryWindows();
+ }
+}
+window.addEventListener('scroll',scheduleHistoryWindows,{passive:true});window.addEventListener('resize',()=>{for(const group of historyWindowGroups.values()){group.heights.fill(86);group.prefix=EstuaryHistoryWindow.prefix(group.heights);}scheduleHistoryWindows();},{passive:true});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-history-row-more]');if(!b)return;const id=b.dataset.historyRowMore;historyRowLimits.set(id,(historyRowLimits.get(id)||100)+100);renderHistory();document.querySelector('[data-history-row-more="'+id+'"]')?.focus({preventScroll:true});});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-window-page]');if(!b)return;const el=b.closest('.history-group')?.querySelector('[data-history-window]'),g=el&&historyWindowGroups.get(el.dataset.historyWindow);if(!g)return;const index=b.dataset.windowPage==='first'?0:g.items.length-1;window.scrollTo({top:window.scrollY+el.getBoundingClientRect().top+g.prefix[index]-120,behavior:'auto'});scheduleHistoryWindows();});
+function historyGroupRows(monthId,items,row){
+ if(!windowedHistory||items.length<=100)return items.slice(0,historyRowLimits.get(monthId)||100).map(row).join('')+(items.length>(historyRowLimits.get(monthId)||100)?'<button type="button" class="button ghost" data-history-row-more="'+monthId+'">Show '+Math.min(100,items.length-(historyRowLimits.get(monthId)||100))+' more entries</button>':'');
+ const heights=new Float64Array(items.length);heights.fill(86);historyWindowGroups.set(monthId,{items,row,heights,prefix:EstuaryHistoryWindow.prefix(heights),start:-1,end:-1,element:null});
+ scheduleHistoryWindows();
+ return '<div class="history-window" data-history-window="'+monthId+'" role="list" aria-label="Transaction history, '+items.length+' entries"><div data-window-top aria-hidden="true" style="height:0px"></div><div data-window-rows></div><div data-window-bottom aria-hidden="true" style="height:'+(items.length*86)+'px"></div></div><div class="toolbar history-window-navigation"><button class="button ghost" data-window-page="first" type="button">First entry</button><button class="button ghost" data-window-page="last" type="button">Last entry</button></div>';
+}
 function historyGroupsHtml(items, row, amount, emptyText, showAll = false) {
+  historyWindowGroups.clear();
   if (!items.length) return `<div class="chart-empty">${emptyText}</div>`;
   const groups = new Map();
   items.forEach(item => {
@@ -2434,7 +2470,7 @@ function historyGroupsHtml(items, row, amount, emptyText, showAll = false) {
       const monthItems = groups.get(monthId);
       const label = data.months.find(month => month.id === monthId)?.label || monthId;
       const sum = monthItems.reduce((total, item) => total + num(amount(item)), 0);
-      return `<section class="history-group${historyRevealFrom !== null && index >= historyRevealFrom ? ' history-group-enter' : ''}"><header class="history-group-head"><h3>${label}</h3><span>${monthItems.length} ${monthItems.length === 1 ? 'entry' : 'entries'} · <b>${money(sum)}</b></span></header>${monthItems.slice(0,historyRowLimits.get(monthId)||100).map(row).join('')}${monthItems.length>(historyRowLimits.get(monthId)||100)?`<button type="button" class="button ghost" data-history-row-more="${monthId}">Show ${Math.min(100,monthItems.length-(historyRowLimits.get(monthId)||100))} more entries</button>`:''}</section>`;
+      return `<section class="history-group${historyRevealFrom !== null && index >= historyRevealFrom ? ' history-group-enter' : ''}"><header class="history-group-head" tabindex="-1"><h3>${label}</h3><span>${monthItems.length} ${monthItems.length === 1 ? 'entry' : 'entries'} · <b>${money(sum)}</b></span></header>${historyGroupRows(monthId,monthItems,row)}</section>`;
     })
     .join('');
   const hidden = monthIds.length - shown.length;

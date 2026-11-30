@@ -74,3 +74,15 @@ test('display masking is reversible without modifying data or original numeric l
  const result=await page.evaluate(()=>{const probe=document.createElement('p');probe.textContent='Synthetic 1234';document.body.append(probe);const before=canonical(data);displayMode=true;applyDisplayMode();const masked=probe.textContent;displayMode=false;applyDisplayMode();const restored=probe.textContent;probe.remove();return {masked,restored,unchanged:before===canonical(data)};});
  expect(result).toEqual({masked:'Synthetic 9999',restored:'Synthetic 1234',unchanged:true});
 });
+
+test('large transaction history renders only a bounded visible window',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await page.locator('.nav-tab[data-tab="history"]').click();
+ await page.evaluate(()=>{const e=data.entries[0];data.entries=Array.from({length:2500},(_,i)=>({...e,id:'virtual-'+i,comment:'Synthetic row '+i,createdAt:new Date(Date.UTC(2026,0,1,0,i)).toISOString()}));renderHistory();});
+ const host=page.locator('[data-history-window]');await expect(host).toBeVisible();
+ await expect.poll(()=>host.locator('.history-row').count()).toBeGreaterThan(0);
+ expect(await host.locator('.history-row').count()).toBeLessThan(70);
+ await page.evaluate(()=>{const el=document.querySelector('[data-history-window]');window.scrollTo(0,window.scrollY+el.getBoundingClientRect().bottom-window.innerHeight+100);});
+ await expect.poll(()=>host.locator('[data-window-index="2499"]').count()).toBe(1);
+ expect(await host.locator('.history-row').count()).toBeLessThan(70);
+});

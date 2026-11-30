@@ -1,0 +1,3 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),H=require('../core/history-window.js');
+test('windowing only selects viewport rows from a large history',()=>{const p=H.prefix(Array(100000).fill(86));const r=H.range(p,4200000,900);assert.ok(r.end-r.start<35);assert.ok(r.start>48000);assert.equal(r.top+r.bottom+(p[r.end]-p[r.start]),p.at(-1));});
+test('variable heights and offscreen groups',()=>{const p=H.prefix([50,110,70,30]);assert.deepEqual(H.range(p,70,40,0),{start:1,end:2,top:50,bottom:100});assert.equal(H.range(p,1000,200,0).end,0);assert.equal(H.range(p,-1000,200,0).end,0);});
