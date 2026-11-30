@@ -3,7 +3,7 @@
    Web Locks prevents two updated Estuary tabs from writing the same database. */
 (function(root){
 'use strict';
-const DB='estuary-private-v2',STORE='records',SCHEMA=2,LEGACY='estuary-v1',QUEUE='estuary-financial-queue-v1',OLD='cream'+'corn-v1';
+const DB='estuary-private-v2',STORE='records',SCHEMA=2,LEGACY='estuary-v1',QUEUE='estuary-financial-queue-v1',OLD=['cream','corn','v1'].join('-');
 let db,key,chain=Promise.resolve(),current=null;
 const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error('Storage request failed'));});
 const done=t=>new Promise((resolve,reject)=>{t.oncomplete=resolve;t.onabort=t.onerror=()=>reject(t.error||Error('Storage transaction failed'));});

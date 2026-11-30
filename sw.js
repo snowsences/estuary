@@ -1,10 +1,10 @@
 // Estuary-only caches. Each release has a complete, versioned offline shell.
-const RELEASE=140, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
-const SHELL=['./','styles.css?v=140','app.js?v=140','core/finance.js?v=140','core/storage.js?v=140','core/bootstrap.js?v=140','features/recovery.js?v=140','core/projection.js?v=140','features/financial-insights.js?v=140','core/projection-worker.js?v=140','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
+const RELEASE=141, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
+const SHELL=['./','styles.css?v=141','app.js?v=141','core/finance.js?v=141','core/storage.js?v=141','core/bootstrap.js?v=141','features/recovery.js?v=141','core/projection.js?v=141','features/financial-insights.js?v=141','core/projection-worker.js?v=141','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
 const root=new URL('./',self.registration.scope);
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(CACHE);
- try{await cache.addAll(SHELL.map(p=>new Request(new URL(p,root),{cache:'reload'})));await self.skipWaiting();}
+ try{const page=await fetch(root.href,{cache:'no-store'});if(!page.ok||!(await page.clone().text()).includes('name="estuary-release" content="'+RELEASE+'"'))throw Error('Release shell does not match worker');await cache.put(root.href,page);await cache.addAll(SHELL.slice(1).map(p=>new Request(new URL(p,root),{cache:'reload'})));await self.skipWaiting();}
  catch(error){await caches.delete(CACHE);throw error;}
 })()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
@@ -23,3 +23,5 @@ self.addEventListener('fetch',event=>{
   return fetch(req);
  })());
 });
+
+self.addEventListener('message',event=>{if(event.data==='estuary-release')event.ports[0]?.postMessage(RELEASE);});
