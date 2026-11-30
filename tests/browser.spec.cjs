@@ -68,3 +68,9 @@ test('schema 3 keeps a recoverable pre-migration snapshot and integer currency r
  const result=await page.evaluate(async()=>{await persistFinanceNow();const names=await EstuaryStore.versions();const original=await EstuaryStore.version('snapshot-before-migration');return {schema:EstuaryStore.current.schema,initialAmount:original.data.entries[0].final,hasOriginal:names.includes('snapshot-before-migration'),amount:EstuaryStore.current.data.entries[0].final};});
  expect(result).toEqual({schema:3,initialAmount:40,hasOriginal:true,amount:40});
 });
+
+test('display masking is reversible without modifying data or original numeric labels',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const result=await page.evaluate(()=>{const probe=document.createElement('p');probe.textContent='Synthetic 1234';document.body.append(probe);const before=canonical(data);displayMode=true;applyDisplayMode();const masked=probe.textContent;displayMode=false;applyDisplayMode();const restored=probe.textContent;probe.remove();return {masked,restored,unchanged:before===canonical(data)};});
+ expect(result).toEqual({masked:'Synthetic 9999',restored:'Synthetic 1234',unchanged:true});
+});

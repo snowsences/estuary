@@ -2051,39 +2051,33 @@ document.querySelectorAll('dialog').forEach(modal =>
     if (event.target === modal) modal.close();
   }),
 );
+const maskedDisplayText=new Map(),maskedDisplayInputs=new Map();
+function restoreDisplayText(){
+ for(const [node,raw] of maskedDisplayText){if(node.isConnected&&node.nodeValue===maskDigits(raw))node.nodeValue=raw;}
+ maskedDisplayText.clear();
+ for(const [input,original] of maskedDisplayInputs){if(!input.isConnected)continue;input.type=original.type;input.value=original.value;input.readOnly=original.readOnly;}
+ maskedDisplayInputs.clear();
+}
 function applyDisplayMode() {
   document.documentElement.classList.toggle('display-mode', displayMode);
-  document
-    .querySelectorAll('input[type="number"],input[type="date"],input[data-display-original-type]')
-    .forEach(input => {
-      if (displayMode) {
-        if (input.dataset.displayOriginalType) return;
-        input.dataset.displayOriginalType = input.type;
-        input.dataset.displayRawValue = input.value;
-        input.type = 'text';
-        input.readOnly = true;
-        input.value = maskDigits(input.value);
-      } else if (input.dataset.displayOriginalType) {
-        const value = input.dataset.displayRawValue;
-        input.type = input.dataset.displayOriginalType;
-        input.value = value;
-        input.readOnly = false;
-        delete input.dataset.displayOriginalType;
-        delete input.dataset.displayRawValue;
-      }
-    });
-  if (!displayMode) return;
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      return parent && ['SCRIPT', 'STYLE'].includes(parent.tagName)
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  let node;
-  while ((node = walker.nextNode())) node.nodeValue = maskDigits(node.nodeValue);
+  if(!displayMode){restoreDisplayText();return;}
+  for(const input of document.querySelectorAll('input[type="number"],input[type="date"]')){
+    if(maskedDisplayInputs.has(input))continue;
+    maskedDisplayInputs.set(input,{type:input.type,value:input.value,readOnly:input.readOnly});
+    input.type='text';input.readOnly=true;input.value=maskDigits(input.value);
+  }
+  // Reversible presentation only: keep original text outside the DOM and restore before the next render.
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(node){const parent=node.parentElement;return parent&&!['SCRIPT','STYLE','TEXTAREA','OPTION'].includes(parent.tagName)&&/\d/.test(node.nodeValue)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;}});
+  let node;while((node=walker.nextNode())){
+    const raw=maskedDisplayText.get(node);
+    if(raw!==undefined&&node.nodeValue===maskDigits(raw))continue;
+    maskedDisplayText.set(node,node.nodeValue);node.nodeValue=maskDigits(node.nodeValue);
+  }
+  for(const node of maskedDisplayText.keys())if(!node.isConnected)maskedDisplayText.delete(node);
+  for(const input of maskedDisplayInputs.keys())if(!input.isConnected)maskedDisplayInputs.delete(input);
 }
+beforeRender(()=>{restoreDisplayText();});
+
 const displayControl = document.createElement('label');
 displayControl.className = 'display-mode-control';
 displayControl.innerHTML =
@@ -2092,6 +2086,7 @@ document.querySelector('#settings .panel.settings').append(displayControl);
 const displayModeToggle = document.getElementById('displayModeToggle');
 displayModeToggle.checked = displayMode;
 displayModeToggle.onchange = () => {
+  restoreDisplayText();
   displayMode = displayModeToggle.checked;
   localStorage.setItem(localKeys.displayMode, displayMode ? 'on' : 'off');
   render();
@@ -2852,9 +2847,11 @@ document.addEventListener('change', event => {
     field.value = round(month[field.dataset.key]).toFixed(2);
     return;
   }
-  month[field.dataset.key] = round(value);
+  const prior=month[field.dataset.key],fieldName=field.dataset.key,monthId=month.id,next=round(value);
+  month[fieldName]=next;
   save();
-  syncMonth(month,[field.dataset.key]);
+  syncMonth(month,[fieldName]);
+  if(prior!==next)offerFinanceUndo('Utility amount edited',()=>{const m=data.months.find(x=>x.id===monthId);if(!m||m[fieldName]!==next){notifyFinance('Undo refused because this month changed.');return;}m[fieldName]=prior;save();syncMonth(m,[fieldName]);render();});
   // Redraw after focus has moved so Tab/Enter lands on the next cell in the new table.
   setTimeout(() => {
     const next = document.activeElement?.matches?.('.monthly-table input.utility-input')
@@ -2997,6 +2994,7 @@ function utilityValueMissing(month, key) {
       original > 200 && entryComment ? appendExpenseCommentToNotes(targetMonth, entry) : false;
     data.entries.unshift(entry);
     addCloudExpense(entry, keyName, notesChanged ? targetMonth.notes : undefined);
+    offerRecordUndo('Expense added','expenses',null,entry);
     active = entry.month;
     save();
     addDialog.close();
@@ -3339,6 +3337,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     const original = num(amount.value);
     const appliedModifier = Math.max(0.9, Math.min(1, num(modifier.value)));
     if (!entry || original <= 0) return;
+    const beforeEdit=structuredClone(entry);
     const oldMonth = data.months.find(item => item.id === entry.month);
     const newMonth = data.months.find(item => item.id === month.value);
     const oldKey = entry.type.toLowerCase();
@@ -3360,6 +3359,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     });
     save();
         syncEditedExpense(entry);
+    offerRecordUndo('Expense edited','expenses',beforeEdit,entry);
     editDialog.close();
     render();
   });
@@ -4795,6 +4795,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     active = month.id;
     historyView = 'income';
     save();
+    offerRecordUndo(existing?'Extra income edited':'Extra income added','extraIncome',existing,entry);
     extraIncomeDialog.close();
     notice.textContent = existing
       ? 'Extra income updated.'
@@ -5217,6 +5218,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     else data.investments.unshift(entry);
     save();
     syncInvestmentRecord(entry);
+    offerRecordUndo(existing?'Investment edited':'Investment added','investments',existing,entry);
     investmentDialog.close();
     render();
   });
@@ -5851,6 +5853,7 @@ function travelYearTotal(year, throughMonth = '12') {
     else data.accounts.push(account);
     save();
     syncAccountRecord(account);
+    offerRecordUndo(existing?'Account edited':'Account added','accounts',existing,account);
     dialog.close();
     render();
   });
@@ -6057,7 +6060,7 @@ function financeEditDialog(title,fields,apply){
   const dialog=document.getElementById('planningDialog');
   dialog.innerHTML='<form class="dialog-inner"><button type="button" class="dialog-close" aria-label="Close">×</button><h2>'+escapeHtml(title)+'</h2><div class="dialog-grid">'+fields+'</div><div class="toolbar modal-actions"><button type="button" class="button ghost" data-plan-cancel>Cancel</button><button type="submit" class="button primary">Save</button></div></form>';
   dialog.querySelector('.dialog-close').onclick=dialog.querySelector('[data-plan-cancel]').onclick=()=>dialog.close();
-  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();if(!financialOwner())return;const values=Object.fromEntries(new FormData(e.target));if(apply(values)===false)return;dialog.close();persistPlanning();};
+  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();if(!financialOwner())return;const prior=structuredClone(data.settings.planning),priorTravel=structuredClone(data.settings.historicTravel),values=Object.fromEntries(new FormData(e.target));if(apply(values)===false)return;const next=structuredClone(data.settings.planning),nextTravel=structuredClone(data.settings.historicTravel);dialog.close();persistPlanning();if(title!=='Review month')offerFinanceUndo(title+' saved',()=>{if(!equalRecord(data.settings.planning,next)||!equalRecord(data.settings.historicTravel,nextTravel)){notifyFinance('Undo refused: planning information changed.');return;}data.settings.planning=prior;data.settings.historicTravel=priorTravel;persistPlanning();});};
   dialog.showModal();
 }
 function renderFinancialPlanning(){
@@ -6123,6 +6126,23 @@ function initializeFinancialPlanning(){
 initializeFinancialPlanning();
 
 let financeUndoTimer=0,financeUndoAction=null;
+function offerRecordUndo(label,collection,before,after){
+ const original=before?structuredClone(before):null,expected=after?structuredClone(after):null,id=(expected||original).id,domain=collection==='expenses'?'entries':collection;
+ offerFinanceUndo(label,()=>{
+   const list=data[domain],current=list.find(x=>x.id===id)||null;
+   if(!equalRecord(current,expected)){notifyFinance('Undo refused: this record has changed since the edit.');return;}
+   const ledger=['expenses','extraIncome'].includes(collection);
+   if(ledger){
+     const deltas=ledgerDeltas(expected,original,collection);
+     if([...deltas.keys()].some(month=>!data.months.some(m=>m.id===month))){notifyFinance('Undo refused: a related month is missing.');return;}
+     for(const [monthId,fields] of deltas){const m=data.months.find(x=>x.id===monthId),locked=EstuaryLedger.lockedSavingsChange(m,fields);for(const [k,cents] of Object.entries(fields))m[k]=EstuaryFinance.sum([m[k],cents/100]);if(locked!==null)m.savedLocked=locked;}
+   }
+   data[domain]=list.filter(x=>x.id!==id);if(original)data[domain].push(original);
+   if(ledger)queueLedger(collection,original,id);else queueRecord(collection,id,original);
+   save();render();notifyFinance('Change undone.'+(collection==='expenses'&&!original?' Any separate month note is retained.':''));
+ });
+}
+
 function offerFinanceUndo(label,action){
   const toast=document.getElementById('financeUndo');if(!toast)return;
   clearTimeout(financeUndoTimer);financeUndoAction=action;
