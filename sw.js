@@ -1,6 +1,6 @@
 // Estuary-only caches. Each release has a complete, versioned offline shell.
-const RELEASE=138, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
-const SHELL=['./','styles.css?v=138','app.js?v=138','core/finance.js?v=138','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
+const RELEASE=139, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
+const SHELL=['./','styles.css?v=139','app.js?v=139','core/finance.js?v=139','core/projection.js?v=139','features/financial-insights.js?v=139','core/projection-worker.js?v=139','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
 const root=new URL('./',self.registration.scope);
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(CACHE);

@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check app.js && node --check sw.js && node --check core/finance.js
+      - run: node --check app.js && node --check sw.js && node --check core/finance.js && node --check core/projection.js && node --check features/financial-insights.js && node --check core/projection-worker.js
       - run: node --test tests/*.test.cjs
       - run: cd vendor/firebase/12.18.0 && sha256sum -c SHA256SUMS
   dependency-audit:
