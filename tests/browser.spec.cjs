@@ -86,3 +86,9 @@ test('large transaction history renders only a bounded visible window',async({pa
  await expect.poll(()=>host.locator('[data-window-index="2499"]').count()).toBe(1);
  expect(await host.locator('.history-row').count()).toBeLessThan(70);
 });
+
+test('unknown remote baseline fails closed and identical edits remain safe',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const checks=await page.evaluate(()=>{let blocked=false,conflict=false;try{assertExpected({kind:'set',value:{final:30}},{final:20});}catch(e){blocked=e.name==='FinanceConflict';}try{assertExpected({kind:'set',expected:{final:10},value:{final:30}},{final:20});}catch(e){conflict=e.name==='FinanceConflict';}assertExpected({kind:'set',expected:null,value:{final:30}},null);return {blocked,conflict};});
+ expect(checks).toEqual({blocked:true,conflict:true});
+});

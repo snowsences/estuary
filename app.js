@@ -550,8 +550,10 @@ let localSaveFailed = false, pendingPersist = null;
 function persistFinanceNow(){
   if(!financialOwner())return Promise.resolve(false);
   if(pendingPersist)return pendingPersist;
+  const owner=firebaseUser.uid;
   pendingPersist=Promise.resolve().then(()=>{
     pendingPersist=null;
+    if(!financialOwner()||firebaseUser.uid!==owner)throw Error('Account changed before durable write');
     return EstuaryStore.persist({data,queue:financialQueue,audit:financialAuditLog,baselines:[...remoteBaselines.entries()],confirmed:[...baselineCollections]},financialQueue.length===0&&!data.todos.some(r=>r.pendingSync)&&confirmedFinanceRefs.size===10);
   }).then(()=>{localSaveFailed=false;return true;}).catch(error=>{
     localSaveFailed=true;console.error('Local save failed',error);financialStatus();
@@ -932,7 +934,7 @@ function mergeFields(a,b){if(!b||typeof b!=='object'||Array.isArray(b))return b;
 function sameFields(a,b,patch){if(!patch||typeof patch!=='object'||Array.isArray(patch))return equalRecord(a,b);return Object.keys(patch).filter(k=>k!=='updatedAt').every(k=>sameFields(a?.[k],b?.[k],patch[k]));}
 function predictedRecord(old,op){if(op.kind==='delete'||(op.kind==='ledger'&&!op.value))return null;if(op.kind==='monthPatch'||(op.kind==='set'&&op.merge))return mergeFields(old,op.value);if(op.kind==='cashOffset')return old;return op.value;}
 function assertExpected(op,actual,normalize){
- if(!Object.hasOwn(op,'expected'))return;
+ if(!Object.hasOwn(op,'expected')){if(actual===null)return;const error=Error('An edit has no verified remote baseline; pending changes retained for review.');error.name='FinanceConflict';throw error;}
  const expected=op.expected;
  const eq=(a,b)=>normalize?equalRecord(a?normalize(a,op.id):null,b?normalize(b,op.id):null):equalRecord(a,b);
  const merged=op.kind==='monthPatch'||(op.kind==='set'&&op.merge);
@@ -1012,7 +1014,7 @@ async function drainFinancialQueue(){
       if(!await financialQueueSave()){financialQueue.unshift(op);throw Error('Cloud acknowledgement could not be durably stored');}changed=true;
     }
   }catch(error){financialFailed=true;conflictMessage=error.name==='FinanceConflict'?'Conflict: remote edit needs review':'';console.error('Pending financial operation failed',error);firebaseStatusMessage('Financial changes pending. Retry when online.');}
-  finally{financialDraining=false;financialStatus();if(changed&&!financialQueue.length&&financialOwner())subscribeFirebase();}
+  finally{financialDraining=false;financialStatus();if(changed&&!financialQueue.length&&financialOwner()){subscribeFirebase();syncPendingTodos();}}
   return !financialQueue.length;
 }
 window.addEventListener('online',drainFinancialQueue);
@@ -1021,7 +1023,7 @@ function queueLedger(collection,entry,id,notes){
   return enqueueFinancial({kind:'ledger',collection,id:id||entry.id,value:entry||null,notes:notes||''});
 }
 function queueRecord(collection,id,value,merge=false){return enqueueFinancial({kind:value?'set':'delete',collection,id,value,merge});}
-function snapshotBlocked(){return restoringFinance||financialQueue.length>0;}
+function snapshotBlocked(){return restoringFinance||financialDraining||financialQueue.length>0;}
 async function syncMonth(month,fields){
   if(!financialOwner())return;
   // Explicit fields for edits; full snapshots only when seeding a new database.
@@ -1067,17 +1069,23 @@ function updateTodoSyncStatus() {
   status.textContent = message;
 }
 async function syncTodoRecord(entry) {
-  if (!entry || !isEstuaryTodoId(entry.id) || !firebaseClient || !firebaseUser || todoSyncInFlight.has(entry.id)) return;
+  if (!entry || !isEstuaryTodoId(entry.id) || !financialOwner() || restoringFinance || financialQueue.length || todoSyncInFlight.has(entry.id)) return;
   const { pendingSync, ...record } = entry;
   todoSyncInFlight.add(entry.id);
   todoSyncFailures.delete(entry.id);
   updateTodoSyncStatus();
   try {
     if(!await persistFinanceNow())throw Error('To-do not durably saved');
-    await firebaseClient.setDoc(
-      firebaseClient.doc(firebaseClient.db, ...firebasePath('todos'), entry.id),
-      record,
-    );
+    const fb=firebaseClient,uid=firebaseUser.uid,ref=fb.doc(fb.db,'users',uid,'todos',entry.id),k='todos/'+entry.id,expected=remoteBaselines.get(k)||null;
+    const clean=r=>{if(!r)return null;const {pendingSync,...rest}=r;return rest;};
+    await fb.runTransaction(fb.db,async tx=>{
+      const snap=await tx.get(ref),actual=snap.exists()?snap.data():null;
+      if(equalRecord(clean(actual),record))return;
+      if(!equalRecord(clean(actual),clean(expected)))throw Error('To-do conflict: remote note changed; local edit retained.');
+      tx.set(ref,record);
+    });
+    if(firebaseUser?.uid!==uid)return;
+    remoteBaselines.set(k,record);
     const current = data.todos.find(item => item.id === entry.id);
     if (current && current.updatedAt === entry.updatedAt && current.text === entry.text &&
         current.completed === entry.completed && current.deleted === entry.deleted) {
@@ -1215,14 +1223,31 @@ function subscribeFirebase() {
   const listen=(ref,options,callback,onError)=>{
     if(typeof options==='function'){onError=callback;callback=options;options={};}
     return firebaseClient.onSnapshot(ref,{...options,includeMetadataChanges:true},snapshot=>{
-      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){
-        confirmedFinanceRefs.add(ref.path);failedFinanceRefs.delete(ref.path);
-        if(Array.isArray(snapshot.docs)){const collection=ref.path.split('/').at(-1);for(const k of remoteBaselines.keys())if(k.startsWith(collection+'/'))remoteBaselines.delete(k);for(const d of snapshot.docs)if(collection!=='todos'||isEstuaryTodoId(d.id))remoteBaselines.set(collection+'/'+d.id,d.data());baselineCollections.add(collection);}
-        else {const collection=ref.path.split('/').at(-2),id=ref.path.split('/').at(-1);if(snapshot.exists())remoteBaselines.set(collection+'/'+id,snapshot.data());else remoteBaselines.delete(collection+'/'+id);baselineCollections.add(collection);}
+      const collection=ref.path.split('/').at(Array.isArray(snapshot.docs)?-1:-2),id=ref.path.split('/').at(-1);
+      // Baselines must describe the version actually displayed locally, not a newer remote
+      // snapshot ignored while the outbox is pending. Otherwise a second edit can overwrite it.
+      if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites||snapshotBlocked()){
+        confirmedFinanceRefs.delete(ref.path);if(Array.isArray(snapshot.docs))collectionIndexes.delete(collection);financialStatus();return;
       }
-      else {confirmedFinanceRefs.delete(ref.path);if(Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));}
-      // Never replace the existing local ledger with a partial cache snapshot.
-      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){try{if(snapshotBlocked()&&Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));callback(snapshot);}catch(error){confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);console.error('Snapshot not applied; previous data retained',error);}}
+      const previous=new Map([...remoteBaselines].filter(([k])=>Array.isArray(snapshot.docs)?k.startsWith(collection+'/'):k===collection+'/'+id)),wasConfirmed=baselineCollections.has(collection);
+      try{
+        if(Array.isArray(snapshot.docs)){
+          for(const k of previous.keys())remoteBaselines.delete(k);
+          for(const d of snapshot.docs){
+            if(collection==='todos'&&!isEstuaryTodoId(d.id))continue;
+            if(collection==='todos'&&data.todos.some(t=>t.id===d.id&&t.pendingSync)){if(previous.has(collection+'/'+d.id))remoteBaselines.set(collection+'/'+d.id,previous.get(collection+'/'+d.id));continue;}
+            remoteBaselines.set(collection+'/'+d.id,d.data());
+          }
+          if(collection==='todos')for(const t of data.todos.filter(t=>t.pendingSync)){const k=collection+'/'+t.id;if(previous.has(k))remoteBaselines.set(k,previous.get(k));}
+        }else {if(snapshot.exists())remoteBaselines.set(collection+'/'+id,snapshot.data());else remoteBaselines.delete(collection+'/'+id);}
+        baselineCollections.add(collection);confirmedFinanceRefs.add(ref.path);failedFinanceRefs.delete(ref.path);
+        callback(snapshot);
+      }catch(error){
+        for(const k of remoteBaselines.keys())if(Array.isArray(snapshot.docs)?k.startsWith(collection+'/'):k===collection+'/'+id)remoteBaselines.delete(k);
+        for(const [k,v] of previous)remoteBaselines.set(k,v);
+        if(!wasConfirmed)baselineCollections.delete(collection);
+        collectionIndexes.delete(collection);confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);console.error('Snapshot not applied; previous data retained',error);
+      }
       financialStatus();
     },error=>{confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);financialStatus();if(onError)onError(error);else console.error('Financial listener failed',error);});
   };
@@ -2738,7 +2763,7 @@ const mergeRestoredLedger=EstuaryLedger.mergeRestoredLedger;
 async function restoreBackup(event) {
   const file=event.target.files?.[0];event.target.value='';
   if(!file)return;
-  if(financialQueue.length||financialDraining){notifyFinance('Sync pending changes before restoring.');return;}
+  if(financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size){notifyFinance('Sync pending changes before restoring.');return;}
   try{
     if(file.size>100*1024*1024)throw Error('Backup too large');
     const payload=JSON.parse(await file.text());
@@ -2763,7 +2788,7 @@ async function restoreBackup(event) {
     if(!await financeConfirm('Confirm restore','Proceed with '+mode.toLowerCase()+'? Verify the safety backup has been saved independently.'))return;
     const replace=mode==='REPLACE';
     if(!financialOwner()||!navigator.onLine)throw Error('Sign in and connect to restore safely');
-    if(financialQueue.length||financialDraining)throw Error('Pending changes appeared; finish syncing before restoring');
+    if(financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size)throw Error('Pending changes appeared; finish syncing before restoring');
     restoringFinance=true;stopFirebaseListeners();
     const fb=firebaseClient,uid=firebaseUser.uid;
     const mapping={months:'months',entries:'expenses',extraIncome:'extraIncome',todos:'todos',investments:'investments',investmentBalances:'investmentBalances',accounts:'accounts'};
