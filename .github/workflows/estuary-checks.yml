@@ -56,3 +56,19 @@ jobs:
         with:
           fetch-depth: 0
       - run: python3 scripts/audit-history.py
+
+  firestore-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0
+      - name: Run isolated restore transaction tests
+        run: npx firebase emulators:exec --config tests/emulator/firebase.json --project demo-estuary-recovery --only firestore "node --test $GITHUB_WORKSPACE/tests/emulator/restore.emulator.cjs"

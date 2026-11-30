@@ -1,0 +1,12 @@
+// TEST FIXTURE ONLY. Not a proposed replacement for production rules.
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  match /users/{uid}/{collection}/{record} {
+   function isOwner(){return request.auth != null && request.auth.uid == uid;}
+   function isFinancialCollection(){return collection in ['months','expenses','extraIncome','todos','investments','investmentBalances','accounts','budget'];}
+   function maintenanceInactive(){return !exists(/databases/$(database)/documents/users/$(uid)/restoreControl/active);}
+   allow read, write: if isOwner() && isFinancialCollection() && maintenanceInactive();
+  }
+ }
+}
