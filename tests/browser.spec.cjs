@@ -125,3 +125,21 @@ test('settings patches remove nested keys without overwriting unrelated settings
   return {removed:!Object.hasOwn(applied.settings.historicTravel,'2024'),income:applied.settings.monthlyIncome,conflict};
  });expect(result).toEqual({removed:true,income:3000,conflict:true});
 });
+
+test('monthly reminder survives reload, cancel does not reset, current manual export clears it',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('estuary-manual-backup-reminder-v1',JSON.stringify({started:'2020-01-01',lastExport:'2020-01-01'}));Object.defineProperty(navigator,'canShare',{configurable:true,value:()=>false});});
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const banner=page.locator('#backupReminder');await expect(banner).toBeVisible();
+ await banner.getByRole('button',{name:'Back up now'}).click();
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(banner).toBeVisible();
+ await banner.getByRole('button',{name:'Back up now'}).click();
+ await page.getByLabel('Encrypt backup',{exact:true}).fill('synthetic-password');
+ const downloaded=page.waitForEvent('download');await page.getByRole('button',{name:'Continue',exact:true}).click();await downloaded;
+ await expect(banner).toBeHidden();
+ const record=await page.evaluate(()=>JSON.parse(localStorage.getItem('estuary-manual-backup-reminder-v1')));
+ expect(record.lastExport).toBe(await page.evaluate(()=>localDateKey()));
+ await page.locator('.nav-tab[data-tab="settings"]').click();
+ await expect(page.locator('#manualBackupStatus')).toContainText('Last manual export on this device');
+ await expect(page.locator('#externalBackupSetup')).toHaveCount(0);
+});

@@ -50,5 +50,20 @@
     }
     return errors;
   }
-  return {cents,dollars,sum,dateKey,monthDistance,median,seasonal,inflationAdjusted,freshness,cpiIndex,cpiAdjusted,cpiThrough,encodeMoney,decodeMoney,invalidMoneyFields};
+  // Calendar-month reminder: clamp month-end dates (Jan 31 -> Feb 28/29).
+  function nextBackupDate(day){
+    if(typeof day!=='string'||!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(day))return null;
+    const [y,m,d]=day.split('-').map(Number),date=new Date(y,m-1,d,12);
+    if(dateKey(date)!==day)return null;
+    const last=new Date(y,m+1,0,12).getDate();
+    return dateKey(new Date(y,m,Math.min(d,last),12));
+  }
+  function backupReminderState(stored,today){
+    const valid=d=>nextBackupDate(d)!==null&&d<=today;
+    const started=valid(stored?.started)?stored.started:today;
+    const lastExport=valid(stored?.lastExport)?stored.lastExport:null;
+    const due=nextBackupDate(lastExport||started);
+    return {started,lastExport,due,overdue:Boolean(due&&today>=due)};
+  }
+  return {cents,dollars,sum,dateKey,monthDistance,median,seasonal,inflationAdjusted,freshness,cpiIndex,cpiAdjusted,cpiThrough,encodeMoney,decodeMoney,invalidMoneyFields,nextBackupDate,backupReminderState};
 });

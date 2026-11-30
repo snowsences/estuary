@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check app.js && node --check sw.js && node --check core/finance.js && node --check core/initial-seed.js && node --check core/ledger.js && node --check core/history-window.js && node --check core/restore-journal.js && node --check core/projection.js && node --check features/financial-insights.js && node --check core/projection-worker.js && node --check core/storage.js && node --check core/bootstrap.js && node --check features/recovery.js
+      - run: node --check app.js && node --check sw.js && node --check core/finance.js && node --check core/initial-seed.js && node --check core/ledger.js && node --check core/history-window.js && node --check core/projection.js && node --check features/financial-insights.js && node --check core/projection-worker.js && node --check core/storage.js && node --check core/bootstrap.js && node --check features/recovery.js
       - run: node scripts/release.cjs
       - run: node --test tests/*.test.cjs
       - run: cd vendor/firebase/12.18.0 && sha256sum -c SHA256SUMS
@@ -69,6 +69,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0 firebase-admin@13.6.0
-      - name: Run isolated restore transaction tests
+      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0
+      - name: Run isolated atomic import and restore tests
         run: npx firebase emulators:exec --config tests/emulator/firebase.json --project demo-estuary-recovery --only firestore "node --test --test-concurrency=1 $GITHUB_WORKSPACE/tests/emulator/*.emulator.cjs"

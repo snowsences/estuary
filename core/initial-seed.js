@@ -22,5 +22,18 @@ async function seed(rows,adapter){
   return rows.length;
  });
 }
-return {validate,seed};
+const canonical=v=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+async function restore(rows,before,adapter){
+ if(!Array.isArray(rows)||rows.length>450)throw Error('Restore exceeds the safe atomic limit (450 changed records). No cloud changes were made.');
+ if(!rows.length)return 0;
+ validate(rows.map(r=>({...r,value:r.value===null?{}:r.value})));
+ if(!(before instanceof Map))throw Error('Restore requires verified before-images');
+ return adapter.transaction(async tx=>{
+  const actual=await Promise.all(rows.map(r=>tx.read(r.collection,r.id)));
+  for(let i=0;i<rows.length;i++){const r=rows[i],k=r.collection+'/'+r.id;if(canonical(actual[i])!==canonical(before.get(k)??null))throw Error('Cloud records changed during restore preparation. Nothing was written; retry.');}
+  for(const r of rows)tx.write(r.collection,r.id,r.value);
+  return rows.length;
+ });
+}
+return {validate,seed,restore};
 });

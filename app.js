@@ -2684,9 +2684,9 @@ function setupBackupTools() {
   section.id = 'backupSection';
   section.className = 'backup-section';
   section.innerHTML =
-    '<p class="eyebrow">BACKUP & RESTORE</p><h2>Your encrypted backup</h2><p class="small">Backups are password-protected and stay on your device until you choose where to save them.</p><div class="toolbar"><button class="button ghost" type="button" id="downloadBackup">Download backup</button><button class="button ghost" type="button" id="restoreBackup">Restore backup</button><input id="restoreBackupFile" type="file" accept="application/json,.json" class="hidden"></div>';
+    '<p class="eyebrow">BACKUP & RESTORE</p><h2>Your encrypted backup</h2><p class="small">Backups are password-protected. Save a copy somewhere independent of this device.</p><p class="small" id="manualBackupStatus" role="status"></p><div class="toolbar"><button class="button ghost" type="button" id="downloadBackup">Download backup</button><button class="button ghost" type="button" id="restoreBackup">Restore backup</button><input id="restoreBackupFile" type="file" accept="application/json,.json" class="hidden"></div>';
   panel.append(section);
-  document.getElementById('downloadBackup').onclick = downloadBackup;
+  document.getElementById('downloadBackup').onclick = () => void downloadBackup().catch(error=>notifyFinance('Backup failed: '+error.message));
   document.getElementById('restoreBackup').onclick = () =>
     document.getElementById('restoreBackupFile').click();
   document.getElementById('restoreBackupFile').addEventListener('change', restoreBackup);
@@ -2708,27 +2708,28 @@ async function decodePortableBackup(payload,password){
   return record.data;
 }
 async function downloadBackup(sourceData) {
-  const backupData=sourceData&&Array.isArray(sourceData.months)?sourceData:data;
-  if (!crypto.subtle) return notifyFinance('This browser cannot create encrypted backups.');
-  const password = await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password',recovery:document.body.classList.contains('auth-locked')&&financialOwner()});
-  if (!password) return false;
-  const snapshot=structuredClone(backupData),encoded=await encodePortableBackup(snapshot,password);
+  if(!financialOwner())throw Error('Authorized sign-in required');
+  const historical=sourceData&&Array.isArray(sourceData.months),uid=firebaseUser.uid;
+  if(!crypto.subtle){notifyFinance('This browser cannot create encrypted backups.');return false;}
+  const password=await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password',recovery:document.body.classList.contains('auth-locked')&&financialOwner()});
+  if(!password||firebaseUser?.uid!==uid)return false;
+  const snapshot=structuredClone(historical?sourceData:data),encoded=await encodePortableBackup(snapshot,password);
   if(canonical(await decodePortableBackup(JSON.parse(encoded),password))!==canonical(snapshot))throw Error('Backup verification failed');
+  if(!financialOwner()||firebaseUser.uid!==uid)return false;
   const blob=new Blob([encoded],{type:'application/json'}),name=`estuary-backup-${localDateKey()}.json`,file=new File([blob],name,{type:'application/json'});
-  const download = () => {
-    const url = URL.createObjectURL(blob),
-      link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
+  const download=()=>{
+    if(!financialOwner()||firebaseUser.uid!==uid)return false;
+    const url=URL.createObjectURL(blob),link=document.createElement('a');
+    link.href=url;link.download=name;document.body.append(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    return true;
   };
-  // On phones, offer the system share sheet (Drive, email, …). Sharing needs a fresh tap, which the
-  // password prompt has used up, so it is offered from a small dialog.
-  if (!document.body.classList.contains('auth-locked') && matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] }))
-    offerBackupShare(file, download);
-  else download();
-  return true;
+  const transferred=!document.body.classList.contains('auth-locked')&&matchMedia('(pointer: coarse)').matches&&navigator.canShare?.({files:[file]})
+    ?await offerBackupShare(file,download,uid):download();
+  // A browser download can be initiated but the final destination is not observable.
+  // Only a current-ledger export (not an old recovery snapshot) resets the reminder.
+  if(transferred&&!historical&&financialOwner()&&firebaseUser.uid===uid)window.dispatchEvent(new Event('estuary-manual-backup-exported'));
+  return Boolean(transferred);
 }
 async function exportPendingRecovery(){
   if(!financialOwner())throw Error('Authorized sign-in required');
@@ -2738,29 +2739,25 @@ async function exportPendingRecovery(){
   ledger.estuaryRecovery={version:1,exportedAt:new Date().toISOString(),queue:structuredClone(financialQueue),baselines:structuredClone([...remoteBaselines]),confirmed:[...baselineCollections],audit:structuredClone(financialAuditLog),note:'Recovery evidence only. Normal restore does not replay these queued operations.'};
   return downloadBackup(ledger);
 }
-function offerBackupShare(file, download) {
-  let dialog = document.getElementById('backupShareDialog');
-  if (!dialog) {
-    dialog = document.createElement('dialog');
-    dialog.id = 'backupShareDialog';
-    dialog.className = 'backup-share-dialog';
-    dialog.innerHTML =
-      '<div class="dialog-inner"><h2>Backup ready</h2><p class="small">Share it to Drive, email or another app, or save it to this device.</p><div class="toolbar modal-actions"><button type="button" class="button ghost" data-backup-download>Download</button><button type="button" class="button primary" data-backup-share>Share</button></div></div>';
-    document.body.append(dialog);
-  }
-  dialog.querySelector('[data-backup-download]').onclick = () => {
-    dialog.close();
-    download();
-  };
-  dialog.querySelector('[data-backup-share]').onclick = async () => {
-    dialog.close();
-    try {
-      await navigator.share({ files: [file], title: 'Estuary backup' });
-    } catch (error) {
-      if (error.name !== 'AbortError') download();
-    }
-  };
-  dialog.showModal();
+function offerBackupShare(file,download,uid){
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog');dialog.id='backupShareDialog';dialog.className='backup-share-dialog';
+    dialog.innerHTML='<div class="dialog-inner"><h2>Backup ready</h2><p class="small">Share it to Drive, email or another app, or save it to this device.</p><p class="small" role="status" data-backup-share-status></p><div class="toolbar modal-actions"><button type="button" class="button ghost" data-backup-cancel>Cancel</button><button type="button" class="button ghost" data-backup-download>Download</button><button type="button" class="button primary" data-backup-share>Share</button></div></div>';
+    document.body.append(dialog);let transferred=false,busy=false;
+    const status=dialog.querySelector('[data-backup-share-status]');
+    const finish=value=>{transferred=value;dialog.close();};
+    dialog.querySelector('[data-backup-cancel]').onclick=()=>finish(false);
+    dialog.querySelector('[data-backup-download]').onclick=()=>{try{finish(download());}catch(error){status.textContent=error.message;}};
+    dialog.querySelector('[data-backup-share]').onclick=async()=>{
+      if(busy||!financialOwner()||firebaseUser.uid!==uid)return;
+      busy=true;for(const b of dialog.querySelectorAll('button'))b.disabled=true;
+      try{await navigator.share({files:[file],title:'Estuary backup'});finish(financialOwner()&&firebaseUser.uid===uid);}
+      catch(error){if(error.name==='AbortError')finish(false);else{status.textContent='Sharing failed. Choose Download or try again.';}}
+      finally{busy=false;for(const b of dialog.querySelectorAll('button'))b.disabled=false;}
+    };
+    dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+    dialog.addEventListener('close',()=>{dialog.remove();resolve(transferred);},{once:true});dialog.showModal();
+  });
 }
 const mergeRestoredLedger=EstuaryLedger.mergeRestoredLedger;
 async function restoreBackup(event) {
@@ -2799,7 +2796,7 @@ async function restoreBackup(event) {
     for(const domain of domains){
       const collection=mapping[domain],ref=fb.collection(fb.db,'users',uid,collection);
       const snap=await fb.getDocs(ref);
-      if(snap.metadata.fromCache)throw Error('Cloud data not confirmed');
+      if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Cloud data not confirmed');
       const records=new Map(snap.docs.filter(doc=>domain!=='todos'||isEstuaryTodoId(doc.id)).map(doc=>[doc.id,doc.data()]));
       remoteData[domain]=[...records.values()];for(const [id,value] of records)remoteBefore.set(collection+'/'+id,value);
       for(const item of incoming[domain]){
@@ -2817,19 +2814,17 @@ async function restoreBackup(event) {
       for(const month of merged.months)if(JSON.stringify(remoteMonths.get(month.id))!==JSON.stringify(month))operations.push({collection:'months',id:month.id,value:month});
       incoming.months=merged.months;
     }
-    const settingsDocs={};for(const name of ['settings','financeNotes','investmentSettings']){const snap=await fb.getDoc(fb.doc(fb.db,'users',uid,'budget',name));if(snap.metadata.fromCache)throw Error('Cloud settings not confirmed');settingsDocs[name]=snap.exists()?snap.data():null;remoteBefore.set('budget/'+name,settingsDocs[name]);}
+    const settingsDocs={};for(const name of ['settings','financeNotes','investmentSettings']){const snap=await fb.getDoc(fb.doc(fb.db,'users',uid,'budget',name));if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Cloud settings not confirmed');settingsDocs[name]=snap.exists()?snap.data():null;remoteBefore.set('budget/'+name,settingsDocs[name]);}
     if(!replace)incoming.settings=mergeRestoreSettings(incoming.settings,settingsDocs);
     const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=incoming.settings;
     const timestamp=Date.now();
     operations.push({collection:'budget',id:'settings',value:{settings:general,updatedAt:timestamp}},{collection:'budget',id:'financeNotes',value:{notes:financeNotesValues(incoming.settings),updatedAt:timestamp}},{collection:'budget',id:'investmentSettings',value:{investmentAccounts,updatedAt:timestamp}});
-    // A single atomic batch avoids half-restored finances. Larger restores
-    // need a staged server-side migration, not unsafe partial client writes.
-    if(operations.length>450)throw Error('Restore exceeds the safe atomic batch limit (450 records). No cloud changes were made.');
+    // Never split a restore into partially committed batches.
     if(firebaseUser?.uid!==uid)throw Error('Account changed');
-    await fb.runTransaction(fb.db,async tx=>{
-      const verified=[];for(const op of operations){const ref=fb.doc(fb.db,'users',uid,op.collection,op.id),snap=await tx.get(ref);const actual=snap.exists()?snap.data():null,expected=remoteBefore.get(op.collection+'/'+op.id)||null;if(!equalRecord(actual,expected))throw Error('Cloud records changed during restore preparation. Nothing was written; retry.');verified.push({ref,value:op.value});}
-      for(const op of verified){if(op.value)tx.set(op.ref,op.value);else tx.delete(op.ref);}
-    });
+    await EstuarySeed.restore(operations,remoteBefore,{transaction:fn=>fb.runTransaction(fb.db,tx=>fn({
+      read:async(c,id)=>{const snap=await tx.get(fb.doc(fb.db,'users',uid,c,id));return snap.exists()?snap.data():null;},
+      write:(c,id,value)=>{if(firebaseUser?.uid!==uid)throw Error('Account changed');const ref=fb.doc(fb.db,'users',uid,c,id);if(value===null)tx.delete(ref);else tx.set(ref,value);}
+    }))});
     if(replace)data=incoming;
     else{
       for(const domain of domains){const records=new Map(data[domain].map(r=>[r.id,r]));incoming[domain].forEach(r=>records.set(r.id,r));data[domain]=[...records.values()];}
