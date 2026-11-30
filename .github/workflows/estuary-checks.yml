@@ -69,6 +69,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0
+      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0 firebase-admin@13.6.0
       - name: Run isolated restore transaction tests
-        run: npx firebase emulators:exec --config tests/emulator/firebase.json --project demo-estuary-recovery --only firestore "node --test $GITHUB_WORKSPACE/tests/emulator/restore.emulator.cjs"
+        run: npx firebase emulators:exec --config tests/emulator/firebase.json --project demo-estuary-recovery --only firestore "node --test --test-concurrency=1 $GITHUB_WORKSPACE/tests/emulator/*.emulator.cjs"

@@ -112,3 +112,16 @@ test('partial cloud data blocks initial import and allows authenticated recovery
  const result=await page.evaluate(async()=>{const remote=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath('expenses')));return {remote:remote.docs[0].id,local:EstuaryStore.current.data.entries[0].id};});
  expect(result).toEqual({remote:'remote-only',local:'fixture-expense'});
 });
+
+test('settings patches remove nested keys without overwriting unrelated settings and reject conflicting edits',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const result=await page.evaluate(async()=>{
+  const ref=firebaseClient.doc(firebaseClient.db,...firebasePath('budget'),'settings'),base={settings:{historicTravel:{'2024':{total:20},'2025':{total:30}},monthlyIncome:2000},updatedAt:1};
+  // Test the transaction directly with its own confirmed before-image, not by modifying production.
+  await firebaseClient.setDoc(ref,{...base,settings:{...base.settings,monthlyIncome:3000}});
+  const op={kind:'settingsPatch',collection:'budget',id:'settings',uid:firebaseUser.uid,expected:base,value:{settings:{historicTravel:{'2025':{total:30}}},updatedAt:2}};
+  const applied=await commitFinancial(op);
+  let conflict=false;try{await commitFinancial({...op,value:{settings:{historicTravel:{}},updatedAt:3}});}catch(e){conflict=e.name==='FinanceConflict';}
+  return {removed:!Object.hasOwn(applied.settings.historicTravel,'2024'),income:applied.settings.monthlyIncome,conflict};
+ });expect(result).toEqual({removed:true,income:3000,conflict:true});
+});

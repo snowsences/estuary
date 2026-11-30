@@ -17,6 +17,10 @@ Run `node --test tests/*.test.cjs` and `node scripts/release.cjs` from the repos
 
 To prepare a new release, run `node scripts/release.cjs --bump <new-integer-release>`, review the changes, and commit the entire release atomically. The command updates the HTML, service worker, bootstrap, and worker imports. CI checks version consistency.
 
+## Independent scheduled backup
+
+The optional Windows/local backup utility in `tools/backup.cjs` uses a read-only cloud transaction and writes independently verified encrypted files compatible with the browser. See `docs/scheduled-backup.md` for credential and scheduler setup. It is not installed or configured by the web app. Local-only unsynced edits are covered by the separate encrypted recovery export.
+
 ## Release safety
 
 This is a staged upgrade, not a production deployment. Before merging, validate on a disposable Firebase project and representative older/newer browser clients, verify backup recovery and reconcile offline outboxes. Do not clear browser data with pending operations. Do not treat local snapshots as independent backups. Export a password-protected backup and verify recovery before upgrading. Preserve historical financial records and review detected conflicts rather than applying silent overwrites.

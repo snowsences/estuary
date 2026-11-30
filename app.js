@@ -768,7 +768,7 @@ async function syncSettings() {
   try {
     if(financialReady){
       const prior=generalSettingsBaseline;
-      if(!prior&&!firebaseSettingsReady){firebaseStatusMessage('Waiting for confirmed settings before syncing.');return false;}
+      // Preserve a premature edit in the outbox. An unverified remote baseline fails closed.
       if(prior&&['fixedExpenses','kevinMortgage','foodShare','meganR1','meganR2'].some(k=>num(prior[k])!==num(generalSettings[k]))){
         for(const month of data.months){
           if(month.id>=currentMonthKey()||month.costBasis||month.savedLocked!=null||!monthHasData(month))continue;
@@ -780,7 +780,7 @@ async function syncSettings() {
       const changes=Object.fromEntries(Object.entries(generalSettings).filter(([k,v])=>!prior||JSON.stringify(prior[k])!==JSON.stringify(v)));
       if(!Object.keys(changes).length)return true;
       generalSettingsBaseline=JSON.parse(JSON.stringify(generalSettings));
-      return queueRecord('budget','settings',{settings:changes,updatedAt:latestLocalSettingsUpdate},true);
+      return enqueueFinancial({kind:'settingsPatch',collection:'budget',id:'settings',value:{settings:changes,updatedAt:latestLocalSettingsUpdate}});
     }
     await firebaseClient.setDoc(
       firebaseClient.doc(firebaseClient.db, ...firebasePath('budget'), 'settings'),
@@ -811,34 +811,29 @@ async function syncFinanceNotes() {
     return false;
   }
 }
-async function loadFinanceNotes() {
-  if (!firebaseClient || !firebaseUser) return;
-  const notesRef = firebaseClient.doc(firebaseClient.db, ...firebasePath('budget'), 'financeNotes');
-  const notesSnapshot = await firebaseClient.getDoc(notesRef);
-  if (notesSnapshot.exists() && Array.isArray(notesSnapshot.data().notes)) {
-    const remote = notesSnapshot.data();
-    const notes = remote.notes.slice(0, 4).map(value => safeText(value, 5000));
-    while (notes.length < 4) notes.push('');
-    setFinanceNotesValues(notes);
-    latestLocalFinanceNotesUpdate = settingsTimestamp(remote.updatedAt);
-    lastSavedFinanceNotes = [...notes];
-    save();
-    return;
-  }
-
-  // One-time migration: prefer the legacy synced notes, then fall back to this device's copy.
-  const legacyRef = firebaseClient.doc(firebaseClient.db, ...firebasePath('budget'), 'settings');
-  const legacySnapshot = await firebaseClient.getDoc(legacyRef);
-  const legacyNotes = legacySnapshot.exists()
-    ? financeNotesValues(legacySnapshot.data()?.settings)
-    : ['', '', '', ''];
-  const localNotes = financeNotesValues(data.settings);
-  const notes = hasFinanceNotes(legacyNotes) ? legacyNotes : localNotes;
-  setFinanceNotesValues(notes);
-  lastSavedFinanceNotes = [...notes];
-  save();
-  await syncFinanceNotes();
+// Legacy split-document migration is create-if-absent and never overwrites another client's record.
+async function loadOrCreateBudgetRecord(id,make){
+  const fb=firebaseClient,uid=firebaseUser.uid,ref=fb.doc(fb.db,'users',uid,'budget',id);
+  const initial=await fb.getDoc(ref);
+  if(initial.metadata.fromCache||initial.metadata.hasPendingWrites)throw Error('Budget record not server confirmed');
+  if(initial.exists())return initial.data();
+  const legacyRef=fb.doc(fb.db,'users',uid,'budget','settings');
+  return fb.runTransaction(fb.db,async tx=>{
+    const target=await tx.get(ref);if(target.exists())return target.data();
+    const legacy=await tx.get(legacyRef),value=make(legacy.exists()?legacy.data()?.settings:null);
+    if(firebaseUser?.uid!==uid)throw Error('Account changed during settings migration');
+    tx.set(ref,value);return value;
+  });
 }
+async function loadFinanceNotes(){
+  if(!financialOwner())return;
+  const local=financeNotesValues(data.settings);
+  const remote=await loadOrCreateBudgetRecord('financeNotes',legacy=>{const notes=financeNotesValues(legacy);return {notes:hasFinanceNotes(notes)?notes:local,updatedAt:Date.now()};});
+  if(!Array.isArray(remote.notes))throw Error('Invalid remote finance notes; local data retained');
+  const notes=remote.notes.slice(0,4).map(value=>safeText(value,5000));while(notes.length<4)notes.push('');
+  setFinanceNotesValues(notes);latestLocalFinanceNotesUpdate=settingsTimestamp(remote.updatedAt);lastSavedFinanceNotes=[...notes];save();
+}
+
 async function syncInvestmentSettings() {
   if (!firebaseClient || !firebaseUser) return;
   latestLocalInvestmentSettingsUpdate = Date.now();
@@ -856,41 +851,18 @@ async function syncInvestmentSettings() {
     firebaseStatusMessage('Could not sync Investment Settings. Your local changes are still saved here.');
   }
 }
-async function loadInvestmentSettings() {
-  if (!firebaseClient || !firebaseUser) return;
-  const localAccounts = normalizeSettings({
-    investmentAccounts: data.settings.investmentAccounts,
-  }).investmentAccounts;
-  const investmentRef = firebaseClient.doc(
-    firebaseClient.db,
-    ...firebasePath('budget'),
-    'investmentSettings',
-  );
-  const investmentSnapshot = await firebaseClient.getDoc(investmentRef);
-  if (investmentSnapshot.exists() && Array.isArray(investmentSnapshot.data().investmentAccounts)) {
-    const remote = investmentSnapshot.data();
-    const remoteAccounts = normalizeSettings({
-      investmentAccounts: remote.investmentAccounts,
-    }).investmentAccounts;
-    data.settings.investmentAccounts = remoteAccounts;
-    latestLocalInvestmentSettingsUpdate = settingsTimestamp(remote.updatedAt);
-    save();
-    return;
-  }
-  const legacyRef = firebaseClient.doc(firebaseClient.db, ...firebasePath('budget'), 'settings');
-  const legacySnapshot = await firebaseClient.getDoc(legacyRef);
-  const legacyRaw = legacySnapshot.exists() ? legacySnapshot.data()?.settings?.investmentAccounts : null;
-  const legacyAccounts =
-    Array.isArray(legacyRaw) && legacyRaw.length
-      ? normalizeSettings({ investmentAccounts: legacyRaw }).investmentAccounts
-      : [];
-  data.settings.investmentAccounts =
-    investmentSettingsScore(localAccounts) >= investmentSettingsScore(legacyAccounts)
-      ? localAccounts
-      : legacyAccounts;
-  save();
-  await syncInvestmentSettings();
+async function loadInvestmentSettings(){
+  if(!financialOwner())return;
+  const localAccounts=normalizeSettings({investmentAccounts:data.settings.investmentAccounts}).investmentAccounts;
+  const remote=await loadOrCreateBudgetRecord('investmentSettings',legacy=>{
+    const raw=legacy?.investmentAccounts,legacyAccounts=Array.isArray(raw)&&raw.length?normalizeSettings({investmentAccounts:raw}).investmentAccounts:[];
+    return {investmentAccounts:investmentSettingsScore(localAccounts)>=investmentSettingsScore(legacyAccounts)?localAccounts:legacyAccounts,updatedAt:Date.now()};
+  });
+  if(!Array.isArray(remote.investmentAccounts)||EstuaryFinance.invalidMoneyFields(remote).length)throw Error('Invalid remote investment settings; local data retained');
+  data.settings.investmentAccounts=normalizeSettings({investmentAccounts:remote.investmentAccounts}).investmentAccounts;
+  latestLocalInvestmentSettingsUpdate=settingsTimestamp(remote.updatedAt);save();
 }
+
 const syncGeneralSettingsOnly = syncSettings;
 syncSettings = async () => syncGeneralSettingsOnly();
 // Durable mutation queue. Ledger writes derive deltas from the server's previous
@@ -932,17 +904,25 @@ const canonical=v=>v===undefined?'undefined':JSON.stringify(v,(_,value)=>value&&
 const equalRecord=(a,b)=>canonical(a)===canonical(b);
 function mergeFields(a,b){if(!b||typeof b!=='object'||Array.isArray(b))return b;const out={...(a&&typeof a==='object'&&!Array.isArray(a)?a:{})};for(const [k,v] of Object.entries(b))out[k]=mergeFields(out[k],v);return out;}
 function sameFields(a,b,patch){if(!patch||typeof patch!=='object'||Array.isArray(patch))return equalRecord(a,b);return Object.keys(patch).filter(k=>k!=='updatedAt').every(k=>sameFields(a?.[k],b?.[k],patch[k]));}
-function predictedRecord(old,op){if(op.kind==='delete'||(op.kind==='ledger'&&!op.value))return null;if(op.kind==='monthPatch'||(op.kind==='set'&&op.merge))return mergeFields(old,op.value);if(op.kind==='cashOffset')return old;return op.value;}
+function settingsMatch(a,b,patch){return Object.keys(patch?.settings||{}).every(k=>equalRecord(a?.settings?.[k],b?.settings?.[k]));}
+function applySettingsPatch(old,patch){return {...(old||{}),settings:{...(old?.settings||{}),...patch.settings},updatedAt:patch.updatedAt};}
+function predictedRecord(old,op){if(op.kind==='settingsPatch')return applySettingsPatch(old,op.value);if(op.kind==='delete'||(op.kind==='ledger'&&!op.value))return null;if(op.kind==='monthPatch'||(op.kind==='set'&&op.merge))return mergeFields(old,op.value);if(op.kind==='cashOffset')return old;return op.value;}
 function assertExpected(op,actual,normalize){
  if(!Object.hasOwn(op,'expected')){if(actual===null)return;const error=Error('An edit has no verified remote baseline; pending changes retained for review.');error.name='FinanceConflict';throw error;}
  const expected=op.expected;
  const eq=(a,b)=>normalize?equalRecord(a?normalize(a,op.id):null,b?normalize(b,op.id):null):equalRecord(a,b);
  const merged=op.kind==='monthPatch'||(op.kind==='set'&&op.merge);
- if(merged?sameFields(actual,expected,op.value):eq(actual,expected))return;
+ if(op.kind==='settingsPatch'?settingsMatch(actual,expected,op.value):merged?sameFields(actual,expected,op.value):eq(actual,expected))return;
  const error=Error('Remote record changed after your edit. Pending changes retained; export a backup and review on the other device.');error.name='FinanceConflict';throw error;
 }
 async function commitFinancial(op){
   const fb=firebaseClient,uid=op.uid,ref=(collection,id)=>fb.doc(fb.db,'users',uid,collection,id);
+  if(op.kind==='settingsPatch')return fb.runTransaction(fb.db,async tx=>{
+    if(op.collection!=='budget'||op.id!=='settings'||!op.value?.settings)throw Error('Invalid settings operation');
+    const target=ref(op.collection,op.id),snap=await tx.get(target),actual=snap.exists()?snap.data():null;
+    if(actual&&settingsMatch(actual,op.value,op.value))return actual;
+    assertExpected(op,actual);const desired=applySettingsPatch(actual,op.value);tx.set(target,desired);return desired;
+  });
   if(op.kind==='set'||op.kind==='delete')return fb.runTransaction(fb.db,async tx=>{
     const target=ref(op.collection,op.id),snap=await tx.get(target),actual=snap.exists()?snap.data():null;
     const desired=op.kind==='delete'?null:op.value;
@@ -1290,11 +1270,11 @@ function subscribeFirebase() {
   firebaseUnsubscribers.push(
     listen(settingsRef, {includeMetadataChanges:true}, snapshot => {
       if(snapshotBlocked())return;
-      if (snapshot.exists() && snapshot.data().settings) {
-        const remote = snapshot.data(),
-          remoteUpdatedAt = settingsTimestamp(remote.updatedAt);
-        if (!(remoteUpdatedAt && remoteUpdatedAt < latestLocalSettingsUpdate)) {
-          latestLocalSettingsUpdate = Math.max(latestLocalSettingsUpdate, remoteUpdatedAt);
+      if(!snapshot.exists()||!snapshot.data().settings||EstuaryFinance.invalidMoneyFields(snapshot.data()).length)throw Error('Invalid or missing general settings');
+      {
+        const remote = snapshot.data(),remoteUpdatedAt=settingsTimestamp(remote.updatedAt);
+        {
+          latestLocalSettingsUpdate = remoteUpdatedAt;
           const {
             investmentAccounts: ignoredLegacyInvestmentAccounts,
             financeNotes: ignoredLegacyFinanceNotes,
@@ -1326,13 +1306,13 @@ function subscribeFirebase() {
   firebaseUnsubscribers.push(
     listen(financeNotesRef, snapshot => {
       if(snapshotBlocked())return;
-      if (!snapshot.exists() || !Array.isArray(snapshot.data().notes)) return;
+      if (!snapshot.exists() || !Array.isArray(snapshot.data().notes)) throw Error('Invalid or missing finance notes');
       const remote = snapshot.data(),
         remoteUpdatedAt = settingsTimestamp(remote.updatedAt);
-      if (remoteUpdatedAt && remoteUpdatedAt < latestLocalFinanceNotesUpdate) return;
+
       const notes = remote.notes.slice(0, 4).map(value => safeText(value, 5000));
       while (notes.length < 4) notes.push('');
-      latestLocalFinanceNotesUpdate = Math.max(latestLocalFinanceNotesUpdate, remoteUpdatedAt);
+      latestLocalFinanceNotesUpdate = remoteUpdatedAt;
       setFinanceNotesValues(notes);
       lastSavedFinanceNotes = [...notes];
       save();
@@ -1342,11 +1322,10 @@ function subscribeFirebase() {
   firebaseUnsubscribers.push(
     listen(investmentSettingsRef, snapshot => {
       if(snapshotBlocked())return;
-      if (!snapshot.exists() || !Array.isArray(snapshot.data().investmentAccounts)) return;
+      if (!snapshot.exists() || !Array.isArray(snapshot.data().investmentAccounts)||EstuaryFinance.invalidMoneyFields(snapshot.data()).length) throw Error('Invalid or missing investment settings');
       const remote = snapshot.data(),
         remoteUpdatedAt = settingsTimestamp(remote.updatedAt);
-      if (remoteUpdatedAt && remoteUpdatedAt < latestLocalInvestmentSettingsUpdate) return;
-      latestLocalInvestmentSettingsUpdate = Math.max(latestLocalInvestmentSettingsUpdate, remoteUpdatedAt);
+      latestLocalInvestmentSettingsUpdate = remoteUpdatedAt;
       data.settings.investmentAccounts = normalizeSettings({
         investmentAccounts: remote.investmentAccounts,
       }).investmentAccounts;
