@@ -1,0 +1,56 @@
+/* Synthetic data only; the Firebase module is replaced with a deterministic local adapter.
+   No live Firebase project, Google account, or personal financial data is contacted. */
+const {test,expect}=require('@playwright/test');
+const fs=require('node:fs'),path=require('node:path');
+const source=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
+const uid=source.match(/ownerUid\s*=\s*'([^']+)'/)[1];
+const fixture={months:[{id:'2026-01',water:20,electricity:30,gas:15,groceries:80,spending:40,cashOffset:0,ledgerComplete:true}],entries:[{id:'fixture-expense',month:'2026-01',type:'Spending',original:40,modifier:1,final:40,comment:'Synthetic fixture',createdAt:'2026-01-10T12:00:00Z'}],extraIncome:[],todos:[],investments:[],investmentBalances:[],accounts:[],settings:{monthlyIncome:2000,fixedExpenses:500,foodShare:50}};
+function firebaseAdapter(uid,fixture){
+ const docs=new Map(),listeners=new Set();let authCallback;
+ const root='users/'+uid+'/';
+ for(const m of fixture.months)docs.set(root+'months/'+m.id,m);
+ for(const e of fixture.entries)docs.set(root+'expenses/'+e.id,e);
+ docs.set(root+'budget/settings',{settings:fixture.settings,updatedAt:1});
+ docs.set(root+'budget/financeNotes',{notes:['','','',''],updatedAt:1});
+ docs.set(root+'budget/investmentSettings',{investmentAccounts:[{id:'ira',name:'Synthetic IRA',type:'IRA',annualGoal:0,currentTotal:0,archived:false}],updatedAt:1});
+ const clone=v=>structuredClone(v),metadata={fromCache:false,hasPendingWrites:false};
+ const snap=p=>({id:p.split('/').at(-1),metadata,exists:()=>docs.has(p),data:()=>clone(docs.get(p))});
+ const query=p=>{const all=[...docs.keys()].filter(k=>k.startsWith(p+'/')&&k.slice(p.length+1).indexOf('/')<0).map(snap);return {docs:all,empty:!all.length,metadata,docChanges:()=>all.map(doc=>({type:'added',doc}))};};
+ const emit=l=>l.callback(l.ref.path.split('/').length%2===0?snap(l.ref.path):query(l.ref.path));
+ const refresh=()=>{for(const l of listeners)queueMicrotask(()=>{if(listeners.has(l))emit(l);});};
+ const merge=(a,b)=>{const out={...(a||{})};for(const [k,v] of Object.entries(b))out[k]=v&&typeof v==='object'&&!Array.isArray(v)?merge(out[k],v):clone(v);return out;};
+ const set=(r,v,o)=>{docs.set(r.path,o?.merge?merge(docs.get(r.path),v):clone(v));};
+ const api={auth:{},db:{},doc:(_, ...parts)=>({path:parts.join('/')}),collection:(_, ...parts)=>({path:parts.join('/')}),getDoc:async r=>snap(r.path),getDocs:async r=>query(r.path),onSnapshot:(ref,options,callback)=>{if(typeof options==='function')callback=options;const l={ref,callback};listeners.add(l);queueMicrotask(()=>{if(listeners.has(l))emit(l)});return()=>listeners.delete(l);},setDoc:async(r,v,o)=>{set(r,v,o);refresh();},deleteDoc:async r=>{docs.delete(r.path);refresh();},runTransaction:async(_,fn)=>{const writes=[];const result=await fn({get:async r=>snap(r.path),set:(r,v,o)=>writes.push(()=>set(r,v,o)),delete:r=>writes.push(()=>docs.delete(r.path))});writes.forEach(w=>w());refresh();return result;},writeBatch:()=>{const writes=[];return {set:(r,v,o)=>writes.push(()=>set(r,v,o)),delete:r=>writes.push(()=>docs.delete(r.path)),commit:async()=>{writes.forEach(w=>w());refresh();}};},GoogleAuthProvider:class{},onAuthStateChanged:(_,cb)=>{authCallback=cb;queueMicrotask(()=>cb({uid,email:'fixture@example.invalid'}));return()=>{};},signInWithPopup:async()=>{},signOut:async()=>authCallback(null)};
+ window.EstuaryFirebase={create:()=>api};window.dispatchEvent(new Event('firebase-sdk-ready'));
+}
+test.beforeEach(async({context,page})=>{
+ await context.route('**/firebase-init.js',route=>route.fulfill({contentType:'application/javascript',body:'('+firebaseAdapter.toString()+')('+JSON.stringify(uid)+','+JSON.stringify(fixture)+');'}));
+ await context.route(/https:\/\/(?!127\.0\.0\.1)/,route=>route.abort());
+ await page.addInitScript(fixture=>{if(!sessionStorage.getItem('seeded')){sessionStorage.setItem('seeded','1');localStorage.setItem('estuary-v1',JSON.stringify(fixture));localStorage.setItem('estuary-financial-queue-v1','[]');}},fixture);
+});
+test('encrypted migration, navigation and reload preserve records',async({page})=>{
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('/');
+ await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ expect(await page.evaluate(()=>localStorage.getItem('estuary-v1'))).toBeNull();
+ await page.locator('.nav-tab[data-tab="history"]').click();
+ await expect(page.getByText('Synthetic fixture',{exact:true})).toBeVisible();
+ await page.locator('.nav-tab[data-tab="planning"]').click();
+ await expect(page.getByText('Advanced projection scenarios',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'New scenario',exact:true}).click();
+ await expect(page.locator('.finance-scenario-dialog[open]')).toBeVisible();
+ await page.locator('.finance-scenario-dialog').getByRole('button',{name:'Cancel'}).click();
+ await page.reload();
+ await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ expect(errors).toEqual([]);
+});
+test('another tab is blocked without changing the first tab ledger',async({page,context})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const second=await context.newPage();await second.goto('/');
+ await expect(second.locator('body')).toHaveClass(/auth-locked/);
+ await expect(second.getByText(/already open in another tab/)).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>window.EstuaryStore.current?.data?.entries?.length)).toBe(1);
+ await second.close();
+});
