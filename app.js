@@ -1191,6 +1191,23 @@ function reconcileCurrentMonthGroceriesFromHistory() {
 function subscribeFirebase() {
   stopFirebaseListeners();
   confirmedFinanceRefs.clear();failedFinanceRefs.clear();
+  const collectionIndexes=new Map();
+  function normalizedCollection(snapshot,name,normalize,sort){
+    const existing=collectionIndexes.get(name);
+    const map=existing||new Map();
+    const changes=existing&&typeof snapshot.docChanges==='function'?snapshot.docChanges():snapshot.docs.map(doc=>({type:'added',doc}));
+    if(!changes.length&&existing)return null;
+    // A malformed remote record is not a deletion. Keep prior state and visibly fail sync.
+    const next=new Map(map);
+    for(const change of changes){
+      if(change.type==='removed'){next.delete(change.doc.id);continue;}
+      const record=normalize(change.doc.data(),change.doc.id);
+      if(!record)throw Error('Invalid '+name+' record: '+change.doc.id);
+      next.set(change.doc.id,record);
+    }
+    collectionIndexes.set(name,next);
+    return [...next.values()].sort(sort);
+  }
   let frame=0;const scheduleFinanceRender=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});};
   const listen=(ref,options,callback,onError)=>{
     if(typeof options==='function'){onError=callback;callback=options;options={};}
@@ -1202,7 +1219,7 @@ function subscribeFirebase() {
       }
       else if(snapshot.metadata.fromCache)confirmedFinanceRefs.delete(ref.path);
       // Never replace the existing local ledger with a partial cache snapshot.
-      if(!snapshot.metadata.fromCache)callback(snapshot);
+      if(!snapshot.metadata.fromCache){try{if(snapshotBlocked()&&Array.isArray(snapshot.docs))collectionIndexes.delete(ref.path.split('/').at(-1));callback(snapshot);}catch(error){confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);console.error('Snapshot not applied; previous data retained',error);}}
       financialStatus();
     },error=>{confirmedFinanceRefs.delete(ref.path);failedFinanceRefs.add(ref.path);financialStatus();if(onError)onError(error);else console.error('Financial listener failed',error);});
   };
@@ -1328,10 +1345,8 @@ function subscribeFirebase() {
       // Skip an empty snapshot that only reflects "nothing cached yet" rather than a confirmed
       // empty collection, so a slow or briefly offline connection can't wipe real expenses.
       if (snapshot.empty && snapshot.metadata.fromCache) return;
-      data.entries = snapshot.docs
-        .map(record => normalizeExpenseRecord(record.data(), record.id))
-        .filter(Boolean)
-        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      const next=normalizedCollection(snapshot,'expenses',normalizeExpenseRecord,(a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+      if(next)data.entries=next;
       if (!snapshot.metadata.fromCache) firebaseEntriesConfirmed = true;
       reconcileCurrentMonthGroceriesFromHistory();
       save();
@@ -1342,10 +1357,8 @@ function subscribeFirebase() {
     listen(extraIncomeRef, snapshot => {
       if(snapshotBlocked())return;
       if (snapshot.empty && snapshot.metadata.fromCache) return;
-      data.extraIncome = snapshot.docs
-        .map(record => normalizeExtraIncomeRecord(record.data(), record.id))
-        .filter(Boolean)
-        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      const next=normalizedCollection(snapshot,'extraIncome',normalizeExtraIncomeRecord,(a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+      if(!next)return;data.extraIncome=next;
       save();
       scheduleFinanceRender();
     }),
@@ -1408,11 +1421,8 @@ function subscribeFirebase() {
   firebaseUnsubscribers.push(
     listen(investmentBalancesRef, snapshot => {
       if(snapshotBlocked())return;
-      if (!(snapshot.empty && snapshot.metadata.fromCache))
-        data.investmentBalances = snapshot.docs
-          .map(record => normalizeInvestmentBalanceRecord(record.data(), record.id))
-          .filter(Boolean)
-          .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const next=normalizedCollection(snapshot,'investmentBalances',normalizeInvestmentBalanceRecord,(a,b)=>String(a.date).localeCompare(String(b.date)));
+      if(!next)return;data.investmentBalances=next;
       save();
       scheduleFinanceRender();
     }),
@@ -1425,10 +1435,8 @@ function subscribeFirebase() {
       // Without this, a slow connection or brief reconnect right after adding an account could
       // wipe it from both memory and localStorage before its write was ever seen.
       if (snapshot.empty && snapshot.metadata.fromCache) return;
-      data.accounts = snapshot.docs
-        .map(record => normalizeAccountRecord(record.data(), record.id))
-        .filter(Boolean)
-        .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      const next=normalizedCollection(snapshot,'accounts',normalizeAccountRecord,(a,b)=>String(a.name).localeCompare(String(b.name)));
+      if(!next)return;data.accounts=next;
       save();
       scheduleFinanceRender();
     }),
