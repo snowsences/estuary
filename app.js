@@ -892,7 +892,7 @@ async function loadInvestmentSettings() {
   await syncInvestmentSettings();
 }
 const syncGeneralSettingsOnly = syncSettings;
-syncSettings = async () => { await syncGeneralSettingsOnly(); };
+syncSettings = async () => syncGeneralSettingsOnly();
 // Durable mutation queue. Ledger writes derive deltas from the server's previous
 // record, not from a stale local month; each record and all affected months
 // are committed in one transaction. Replaying a completed operation is harmless.
@@ -900,7 +900,7 @@ const financialQueueKey = 'estuary-financial-queue-v1';
 let financialQueue = EstuaryStore.current?.queue || [];
 let financialAuditLog=EstuaryStore.current?.audit||[];
 const remoteBaselines=new Map(EstuaryStore.current?.baselines||[]),baselineCollections=new Set(EstuaryStore.current?.confirmed||[]);
-let conflictMessage='';
+let conflictMessage='',initialImportError='';
 const auditOperation=(op,status)=>{financialAuditLog.push({operation:op.operationId||'',collection:op.collection||'months',record:op.id,kind:op.kind,status,date:new Date().toISOString()});if(financialAuditLog.length>3000)financialAuditLog=financialAuditLog.slice(-3000);};
 
 let financialDraining = false, financialFailed = false, financialReady = false, restoringFinance = false;
@@ -1129,29 +1129,40 @@ async function migrateLegacyInvestmentBalanceRecord(entry) {
 }
 async function syncAccountRecord(entry){return queueRecord('accounts',entry.id,entry);}
 async function deleteCloudAccount(id){return queueRecord('accounts',id,null);}
+class InitialImportBlocked extends Error {constructor(message){super(message);this.name='InitialImportBlocked';}}
 async function migrateLocalData() {
-  const monthsCollection = firebaseClient.collection(firebaseClient.db, ...firebasePath('months')),
-    existing = await firebaseClient.getDocs(monthsCollection);
-  if(existing.metadata.fromCache)throw Error('Cloud months not confirmed; refusing to seed');
-  if (!existing.empty) return false;
-  for(const name of ['expenses','extraIncome','investments','investmentBalances','accounts']){const snap=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath(name)));if(snap.metadata.fromCache||!snap.empty)throw Error('Cloud is not confirmed empty; refusing migration');}
-  await syncSettings();
-  await syncFinanceNotes();
-  await syncInvestmentSettings();
-  await Promise.all(data.months.map(month=>firebaseClient.setDoc(firebaseClient.doc(firebaseClient.db,...firebasePath('months'),month.id),cleanMonth(month))));
-  await Promise.all(
-    data.entries.map(entry => {
-      const id = entry.id || crypto.randomUUID();
-      return firebaseClient.setDoc(firebaseClient.doc(firebaseClient.db, ...firebasePath('expenses'), id), {
-        ...entry,
-        id,
-      });
-    }),
-  );
-  await Promise.all(data.extraIncome.map(syncExtraIncomeRecord));
-  for(const [collection,records] of [['investments',data.investments],['investmentBalances',data.investmentBalances],['accounts',data.accounts]]) for(const entry of records)await firebaseClient.setDoc(firebaseClient.doc(firebaseClient.db,...firebasePath(collection),entry.id),entry);
-  return true;
+  const fb=firebaseClient,uid=firebaseUser.uid;
+  const ref=(collection,id)=>fb.doc(fb.db,'users',uid,collection,id);
+  const read=async collection=>{
+    const snapshot=await fb.getDocs(fb.collection(fb.db,'users',uid,collection));
+    if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites)throw new InitialImportBlocked('Cloud contents not confirmed; initial import refused.');
+    return snapshot;
+  };
+  let existing;try{existing=await read('months');}catch(error){throw new InitialImportBlocked(error.message);}
+  if(!existing.empty)return false;
+  try{
+    for(const name of ['expenses','extraIncome','investments','investmentBalances','accounts','todos','budget']){
+      const snap=await read(name);
+      const relevant=snap.docs.filter(d=>name==='todos'?isEstuaryTodoId(d.id):name==='budget'?['settings','financeNotes','investmentSettings'].includes(d.id):true);
+      if(relevant.length)throw new InitialImportBlocked('Cloud contains existing '+name+' without month records. Initial import refused; export your local recovery data before reconciling.');
+    }
+    const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=data.settings,timestamp=Date.now(),rows=[];
+    for(const [collection,records] of [['months',data.months.map(cleanMonth)],['expenses',data.entries],['extraIncome',data.extraIncome],['investments',data.investments],['investmentBalances',data.investmentBalances],['accounts',data.accounts],['todos',data.todos.filter(t=>isEstuaryTodoId(t.id)).map(({pendingSync,...t})=>t)]]){
+      for(const value of records)rows.push({collection,id:value.id,value});
+    }
+    rows.push({collection:'budget',id:'settings',value:{settings:general,updatedAt:timestamp}},{collection:'budget',id:'financeNotes',value:{notes:financeNotesValues(data.settings),updatedAt:timestamp}},{collection:'budget',id:'investmentSettings',value:{investmentAccounts,updatedAt:timestamp}});
+    EstuarySeed.validate(rows);
+    if(!financialOwner()||firebaseUser.uid!==uid)throw Error('Account changed');
+    if(!await persistFinanceNow())throw Error('Could not preserve local data before import');
+    await EstuarySeed.seed(rows,{transaction:fn=>fb.runTransaction(fb.db,tx=>fn({
+      exists:async(c,id)=>(await tx.get(ref(c,id))).exists(),
+      create:(c,id,value)=>tx.set(ref(c,id),value)
+    }))});
+    if(firebaseUser?.uid!==uid)throw Error('Account changed after initial import');
+    return true;
+  }catch(error){throw new InitialImportBlocked(error.message);}
 }
+
 function stopFirebaseListeners() {
   firebaseUnsubscribers.forEach(stop => stop());
   firebaseUnsubscribers = [];
@@ -1478,7 +1489,8 @@ document.addEventListener('visibilitychange', () => {
 });
 window.setInterval(refreshSavedLocks, 60 * 60 * 1000);
 async function clearPrivateLocalData() {
-  if(!financialQueue.length&&!data.todos.some(r=>r.pendingSync)){await EstuaryStore.clear();financialAuditLog=[];remoteBaselines.clear();baselineCollections.clear();storedData=null;}
+  if(financialQueue.length||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size)return false;
+  await EstuaryStore.clear();financialAuditLog=[];remoteBaselines.clear();baselineCollections.clear();storedData=null;
   data = normalizeAppData(starter);
   ensureYear(currentYear);
   ensureYear(currentYear + 1);
@@ -1490,6 +1502,7 @@ async function clearPrivateLocalData() {
 }
 async function onFirebaseUser(user) {
   financialReady=false;
+  initialImportError='';
   generalSettingsBaseline=null;
   if(storedData?.settings){const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=data.settings;generalSettingsBaseline=JSON.parse(JSON.stringify(general));}
   firebaseUser = user;
@@ -1509,7 +1522,8 @@ async function onFirebaseUser(user) {
   if (user.uid !== ownerUid) {
     stopFirebaseListeners();
     firebaseStatusMessage('This Google account is not authorized for Estuary.');
-    clearPrivateDataAfterAuthChange = true;
+    // An unrelated sign-in must never erase an owner's recoverable local ledger.
+    clearPrivateDataAfterAuthChange = false;
     await firebaseClient.signOut(firebaseClient.auth);
     return;
   }
@@ -1531,7 +1545,8 @@ async function onFirebaseUser(user) {
   } catch (error) {
     console.error(error);
     firebaseStatusMessage('Firebase connected, but the first sync failed. Check your Firestore rules.');
-    if(storedData&&firebaseUser?.uid===ownerUid){financialReady=true;subscribeFirebase();financialStatus();}
+    if(error.name==='InitialImportBlocked'){initialImportError=error.message;financialReady=false;return;}
+    if(storedData&&firebaseUser?.uid===ownerUid&&!navigator.onLine){financialReady=true;subscribeFirebase();financialStatus();}
   }
 }
 async function connectFirebase() {
@@ -1571,7 +1586,7 @@ async function signInFirebase() {
 }
 async function signOutFirebase() {
   if (!firebaseClient) return;
-  if(financialQueue.length||data.todos.some(r=>r.pendingSync)){notifyFinance('Some changes are still pending. Reconnect and sync them before signing out.');return;}
+  if(financialQueue.length||financialDraining||todoSyncInFlight.size||restoringFinance||data.todos.some(r=>r.pendingSync)){notifyFinance('Some changes are still pending. Reconnect and sync them before signing out.');return;}
   if(!await persistFinanceNow()){notifyFinance('Local changes could not be saved. Export a backup before signing out.');return;}
   clearPrivateDataAfterAuthChange = true;
   await firebaseClient.signOut(firebaseClient.auth);
@@ -2735,6 +2750,14 @@ async function downloadBackup(sourceData) {
   else download();
   return true;
 }
+async function exportPendingRecovery(){
+  if(!financialOwner())throw Error('Authorized sign-in required');
+  const current=EstuaryStore.current,ledger=structuredClone(current?.data||data);
+  // Preserve raw pre-normalization data if initialization was blocked.
+  if(financialReady)Object.assign(ledger,structuredClone(data));
+  ledger.estuaryRecovery={version:1,exportedAt:new Date().toISOString(),queue:structuredClone(financialQueue),baselines:structuredClone([...remoteBaselines]),confirmed:[...baselineCollections],audit:structuredClone(financialAuditLog),note:'Recovery evidence only. Normal restore does not replay these queued operations.'};
+  return downloadBackup(ledger);
+}
 function offerBackupShare(file, download) {
   let dialog = document.getElementById('backupShareDialog');
   if (!dialog) {
@@ -3508,6 +3531,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
   };
   const lockBudget = message => {
     authorizedSession = false;
+    const exportButton=document.getElementById('gateRecoveryExport');if(exportButton)exportButton.hidden=true;
     document.body.classList.add('auth-locked');
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     gateStatus(message || 'Sign in with Google to continue.');
@@ -3538,7 +3562,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
       unlockBudget();
       render();
       runLaunchAction();
-    } else if(isOwner) lockBudget('Initial synchronization failed. Reconnect and reload; your stored data has not been discarded.');
+    } else if(isOwner) {lockBudget(initialImportError||'Initial synchronization failed. Reconnect and reload; your stored data has not been discarded.');if(financialOwner()&&EstuaryStore.current){const gate=document.getElementById('authGate');let exportButton=document.getElementById('gateRecoveryExport');if(!exportButton){exportButton=document.createElement('button');exportButton.id='gateRecoveryExport';exportButton.className='button ghost';exportButton.textContent='Export encrypted recovery data';exportButton.onclick=()=>void exportPendingRecovery().catch(error=>gateStatus(error.message));gate.querySelector('section').append(exportButton);}exportButton.hidden=false;}}
   };
 
   lockBudget('Checking sign-in…');
