@@ -2687,7 +2687,7 @@ function setupBackupTools() {
   section.id = 'backupSection';
   section.className = 'backup-section';
   section.innerHTML =
-    '<p class="eyebrow">BACKUP & RESTORE</p><h2>Your encrypted backup</h2><p class="small">Backups are password-protected. Save a copy somewhere independent of this device.</p><p class="small" id="manualBackupStatus" role="status"></p><div class="toolbar"><button class="button ghost" type="button" id="downloadBackup">Download backup</button><button class="button ghost" type="button" id="restoreBackup">Restore backup</button><input id="restoreBackupFile" type="file" accept="application/json,.json" class="hidden"></div>';
+    '<p class="eyebrow">BACKUP & RESTORE</p><h2>Your encrypted backup</h2><p class="small">Backups are PIN-protected. Save a copy somewhere independent of this device.</p><p class="small" id="manualBackupStatus" role="status"></p><div class="toolbar"><button class="button ghost" type="button" id="downloadBackup">Download backup</button><button class="button ghost" type="button" id="restoreBackup">Restore backup</button><input id="restoreBackupFile" type="file" accept="application/json,.json" class="hidden"></div>';
   panel.append(section);
   document.getElementById('downloadBackup').onclick = () => void downloadBackup().catch(error=>notifyFinance('Backup failed: '+error.message));
   document.getElementById('restoreBackup').onclick = () =>
@@ -2714,7 +2714,7 @@ async function downloadBackup(sourceData) {
   if(!financialOwner())throw Error('Authorized sign-in required');
   const historical=sourceData&&Array.isArray(sourceData.months),uid=firebaseUser.uid;
   if(!crypto.subtle){notifyFinance('This browser cannot create encrypted backups.');return false;}
-  const password=await financePrompt('Encrypt backup','Choose a password for this backup. You will need it to restore the file.',{type:'password',recovery:document.body.classList.contains('auth-locked')&&financialOwner()});
+  const password=await financePrompt('Encrypt backup','Choose a four-digit PIN for this backup. You will need it to restore the file. A longer PIN or passphrase provides stronger protection.',{type:'password',recovery:document.body.classList.contains('auth-locked')&&financialOwner()});
   if(!password||firebaseUser?.uid!==uid)return false;
   const snapshot=structuredClone(historical?sourceData:data),encoded=await encodePortableBackup(snapshot,password);
   if(canonical(await decodePortableBackup(JSON.parse(encoded),password))!==canonical(snapshot))throw Error('Backup verification failed');
@@ -2772,7 +2772,7 @@ async function restoreBackup(event) {
     const payload=JSON.parse(await file.text());
     let restored;
     if(payload.format==='estuary-encrypted-backup'||payload.format===legacyPrefix+'-encrypted-backup'){
-      const password=await financePrompt('Unlock backup','Enter this backup’s password.',{type:'password'});if(!password)return;
+      const password=await financePrompt('Unlock backup','Enter the PIN or passphrase you used for this backup.',{type:'password'});if(!password)return;
       restored=await decodePortableBackup(payload,password);
     }else restored=payload.data;
     if(!Array.isArray(restored?.months)||!Array.isArray(restored?.entries))throw Error('Invalid backup');
@@ -2786,7 +2786,7 @@ async function restoreBackup(event) {
     }
     const mode=await financePrompt('Restore preview',domains.map(k=>k+': '+incoming[k].length).join(' · ')+'. Merge preserves current settings; replace uses backup settings and removes records absent from it.',{options:[['MERGE','Merge records'],['REPLACE','Replace budget']]});
     if(!['MERGE','REPLACE'].includes(mode))return;
-    if(!await financeConfirm('Safety backup','Download a password-protected safety backup of the current budget first.'))return;
+    if(!await financeConfirm('Safety backup','Download a PIN-protected safety backup of the current budget first.'))return;
     if(!financialOwner()||confirmedFinanceRefs.size!==10||failedFinanceRefs.size||snapshotBlocked()||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size)throw Error('Cloud synchronization must finish before making the safety backup');
     const beforeSafety=canonical(data);
     if(!await downloadBackup())return;

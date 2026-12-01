@@ -136,7 +136,8 @@ test('monthly reminder survives reload, cancel does not reset, current manual ex
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(banner).toBeVisible();
  await banner.getByRole('button',{name:'Back up now'}).click();
- await page.getByLabel('Encrypt backup',{exact:true}).fill('synthetic-password');
+ await expect(page.getByText(/Choose a four-digit PIN for this backup/)).toBeVisible();
+ await page.getByLabel('Encrypt backup',{exact:true}).fill('4827');
  const downloaded=page.waitForEvent('download');await page.getByRole('button',{name:'Continue',exact:true}).click();await downloaded;
  await expect(banner).toBeHidden();
  const record=await page.evaluate(()=>JSON.parse(localStorage.getItem('estuary-manual-backup-reminder-v1')));
