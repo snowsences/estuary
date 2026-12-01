@@ -98,7 +98,9 @@ test('unknown remote baseline fails closed and identical edits remain safe',asyn
 async function setRemoteFixture(page,mode){await page.route('**/firebase-init.js',route=>route.fulfill({contentType:'application/javascript',body:'('+firebaseAdapter.toString()+')('+JSON.stringify(uid)+','+JSON.stringify(fixture)+','+JSON.stringify(mode)+');'}));}
 test('first-time cloud import succeeds atomically and preserves the original ledger',async({page})=>{
  await setRemoteFixture(page,'empty');await page.goto('/');
- await expect(page.locator('#authGate')).toBeHidden({timeout:30000});
+ await expect(page.locator('#authGate')).toBeAttached({timeout:30000});
+ await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:30000});
+ await expect.poll(()=>page.evaluate(()=>financialReady&&confirmedFinanceRefs.size===10)).toBe(true);
  const result=await page.evaluate(async()=>{const s=await firebaseClient.getDocs(firebaseClient.collection(firebaseClient.db,...firebasePath('expenses')));return {count:s.docs.length,amount:s.docs[0]?.data().final,local:data.entries.length};});
  expect(result).toEqual({count:1,amount:40,local:1});
 });
@@ -142,4 +144,10 @@ test('monthly reminder survives reload, cancel does not reset, current manual ex
  await page.locator('.nav-tab[data-tab="settings"]').click();
  await expect(page.locator('#manualBackupStatus')).toContainText('Last manual export on this device');
  await expect(page.locator('#externalBackupSetup')).toHaveCount(0);
+});
+
+test('sign out is refused while cloud data is unconfirmed',async({page})=>{
+ await page.goto('/');await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ const result=await page.evaluate(async()=>{confirmedFinanceRefs.clear();await signOutFirebase();return {owner:financialOwner(),retained:EstuaryStore.current?.data?.entries?.length};});
+ expect(result).toEqual({owner:true,retained:1});
 });

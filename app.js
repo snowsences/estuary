@@ -1511,7 +1511,9 @@ async function onFirebaseUser(user) {
   try {
     if(!navigator.onLine&&storedData){financialReady=true;subscribeFirebase();financialStatus();return;}
     const moved = financialQueue.length ? false : await migrateLocalData();
-    if(!financialQueue.length){await loadFinanceNotes();await loadInvestmentSettings();}
+    if(firebaseUser?.uid!==user.uid)return;
+    if(!financialQueue.length){await loadFinanceNotes();if(firebaseUser?.uid!==user.uid)return;await loadInvestmentSettings();}
+    if(firebaseUser?.uid!==user.uid)return;
     financialReady=true;
     subscribeFirebase();
     syncPendingTodos();
@@ -1568,6 +1570,7 @@ async function signOutFirebase() {
   if (!firebaseClient) return;
   if(financialQueue.length||financialDraining||todoSyncInFlight.size||restoringFinance||data.todos.some(r=>r.pendingSync)){notifyFinance('Some changes are still pending. Reconnect and sync them before signing out.');return;}
   if(!await persistFinanceNow()){notifyFinance('Local changes could not be saved. Export a backup before signing out.');return;}
+  if(!financialReady||confirmedFinanceRefs.size!==10||failedFinanceRefs.size||localSaveFailed){notifyFinance('Finish cloud synchronization before signing out. Your local recovery data has been retained.');return;}
   clearPrivateDataAfterAuthChange = true;
   await firebaseClient.signOut(firebaseClient.auth);
   stopFirebaseListeners();
@@ -2763,7 +2766,7 @@ const mergeRestoredLedger=EstuaryLedger.mergeRestoredLedger;
 async function restoreBackup(event) {
   const file=event.target.files?.[0];event.target.value='';
   if(!file)return;
-  if(financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size){notifyFinance('Sync pending changes before restoring.');return;}
+  if(!financialOwner()||!financialReady||confirmedFinanceRefs.size!==10||failedFinanceRefs.size||!navigator.onLine||restoringFinance||financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size){notifyFinance('Finish cloud synchronization before restoring.');return;}
   try{
     if(file.size>100*1024*1024)throw Error('Backup too large');
     const payload=JSON.parse(await file.text());
@@ -2784,12 +2787,14 @@ async function restoreBackup(event) {
     const mode=await financePrompt('Restore preview',domains.map(k=>k+': '+incoming[k].length).join(' · ')+'. Merge preserves current settings; replace uses backup settings and removes records absent from it.',{options:[['MERGE','Merge records'],['REPLACE','Replace budget']]});
     if(!['MERGE','REPLACE'].includes(mode))return;
     if(!await financeConfirm('Safety backup','Download a password-protected safety backup of the current budget first.'))return;
+    if(!financialOwner()||confirmedFinanceRefs.size!==10||failedFinanceRefs.size||snapshotBlocked()||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size)throw Error('Cloud synchronization must finish before making the safety backup');
+    const beforeSafety=canonical(data);
     if(!await downloadBackup())return;
     if(!await financeConfirm('Confirm restore','Proceed with '+mode.toLowerCase()+'? Verify the safety backup has been saved independently.'))return;
     const replace=mode==='REPLACE';
     if(!financialOwner()||!navigator.onLine)throw Error('Sign in and connect to restore safely');
-    if(financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size)throw Error('Pending changes appeared; finish syncing before restoring');
-    restoringFinance=true;stopFirebaseListeners();
+    if(financialQueue.length||financialDraining||data.todos.some(r=>r.pendingSync)||todoSyncInFlight.size||confirmedFinanceRefs.size!==10||failedFinanceRefs.size||canonical(data)!==beforeSafety)throw Error('Budget changed or sync is incomplete; create a fresh safety backup before restoring');
+    restoringFinance=true;document.querySelector('main.app').inert=true;stopFirebaseListeners();
     const fb=firebaseClient,uid=firebaseUser.uid;
     const mapping={months:'months',entries:'expenses',extraIncome:'extraIncome',todos:'todos',investments:'investments',investmentBalances:'investmentBalances',accounts:'accounts'};
     const operations=[],remoteData={},remoteBefore=new Map();
@@ -2798,6 +2803,8 @@ async function restoreBackup(event) {
       const snap=await fb.getDocs(ref);
       if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Cloud data not confirmed');
       const records=new Map(snap.docs.filter(doc=>domain!=='todos'||isEstuaryTodoId(doc.id)).map(doc=>[doc.id,doc.data()]));
+      const prior=[...remoteBaselines].filter(([key])=>key.startsWith(collection+'/'));
+      if(prior.length!==records.size||prior.some(([key,value])=>!equalRecord(value,records.get(key.slice(collection.length+1)))))throw Error('Cloud records changed since the safety backup; retry after synchronization.');
       remoteData[domain]=[...records.values()];for(const [id,value] of records)remoteBefore.set(collection+'/'+id,value);
       for(const item of incoming[domain]){
         const value=domain==='todos'?{...item,pendingSync:false}:item;
@@ -2814,7 +2821,7 @@ async function restoreBackup(event) {
       for(const month of merged.months)if(JSON.stringify(remoteMonths.get(month.id))!==JSON.stringify(month))operations.push({collection:'months',id:month.id,value:month});
       incoming.months=merged.months;
     }
-    const settingsDocs={};for(const name of ['settings','financeNotes','investmentSettings']){const snap=await fb.getDoc(fb.doc(fb.db,'users',uid,'budget',name));if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Cloud settings not confirmed');settingsDocs[name]=snap.exists()?snap.data():null;remoteBefore.set('budget/'+name,settingsDocs[name]);}
+    const settingsDocs={};for(const name of ['settings','financeNotes','investmentSettings']){const snap=await fb.getDoc(fb.doc(fb.db,'users',uid,'budget',name));if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Cloud settings not confirmed');settingsDocs[name]=snap.exists()?snap.data():null;if(!equalRecord(settingsDocs[name],remoteBaselines.get('budget/'+name)||null))throw Error('Cloud settings changed since the safety backup; retry after synchronization.');remoteBefore.set('budget/'+name,settingsDocs[name]);}
     if(!replace)incoming.settings=mergeRestoreSettings(incoming.settings,settingsDocs);
     const {investmentAccounts,financeNotes,financeNotes2,financeNotes3,financeNotes4,...general}=incoming.settings;
     const timestamp=Date.now();
@@ -2825,6 +2832,7 @@ async function restoreBackup(event) {
       read:async(c,id)=>{const snap=await tx.get(fb.doc(fb.db,'users',uid,c,id));return snap.exists()?snap.data():null;},
       write:(c,id,value)=>{if(firebaseUser?.uid!==uid)throw Error('Account changed');const ref=fb.doc(fb.db,'users',uid,c,id);if(value===null)tx.delete(ref);else tx.set(ref,value);}
     }))});
+    if(!financialOwner()||firebaseUser.uid!==uid)throw Error('Restore committed, but session changed. Sign in again to refresh from cloud.');
     if(replace)data=incoming;
     else{
       for(const domain of domains){const records=new Map(data[domain].map(r=>[r.id,r]));incoming[domain].forEach(r=>records.set(r.id,r));data[domain]=[...records.values()];}
@@ -2833,9 +2841,9 @@ async function restoreBackup(event) {
     ensureYear(currentYear);ensureYear(currentYear+1);data.months.sort((a,b)=>a.id.localeCompare(b.id));
     latestLocalSettingsUpdate=latestLocalFinanceNotesUpdate=latestLocalInvestmentSettingsUpdate=timestamp;
     lastSavedFinanceNotes=financeNotesValues(data.settings);
-    active=currentMonthKey();save();render();notifyFinance('Backup restored to Firebase.');
+    active=currentMonthKey();const durable=await persistFinanceNow();render();notifyFinance(durable?'Backup restored to Firebase.':'Backup restored to Firebase, but local storage needs attention. Reload after checking the connection.');
   }catch(error){console.error(error);notifyFinance('Restore failed: '+error.message);}
-  finally{if(restoringFinance){restoringFinance=false;if(financialOwner())subscribeFirebase();}}
+  finally{if(restoringFinance){restoringFinance=false;document.querySelector('main.app').inert=false;if(financialOwner())subscribeFirebase();}}
 }
 afterRender(() => {
   setupBackupTools();
