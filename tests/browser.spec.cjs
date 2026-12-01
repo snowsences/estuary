@@ -152,3 +152,11 @@ test('sign out is refused while cloud data is unconfirmed',async({page})=>{
  const result=await page.evaluate(async()=>{confirmedFinanceRefs.clear();await signOutFirebase();return {owner:financialOwner(),retained:EstuaryStore.current?.data?.entries?.length};});
  expect(result).toEqual({owner:true,retained:1});
 });
+
+test('overview always shows every section regardless of retired visibility preferences',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('estuary-overview-visibility',JSON.stringify({metrics:false,utility:false,insights:false,bills:false,food:false,spending:false,savings:false,categories:false})));
+ await page.goto('/');await expect(page.locator('#authGate')).toBeAttached();await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await expect(page.locator('#metrics')).toBeVisible();await expect(page.locator('#chartArea')).toBeVisible();await expect(page.locator('#overviewCustomize')).toHaveCount(0);
+ await expect(page.locator('#overview .overview-user-hidden')).toHaveCount(0);
+ expect(await page.evaluate(()=>localStorage.getItem('estuary-overview-visibility'))).toBeNull();
+});

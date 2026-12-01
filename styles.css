@@ -5316,11 +5316,6 @@ dialog .dialog-inner,
 .auth-locked .finance-sync{display:none!important}
 @media(max-width:760px){.finance-planning-grid{grid-template-columns:1fr}.finance-panel{padding:14px}.main-nav .nav-label{font-size:10px}}
 
-.overview-user-hidden{display:none!important}
-.overview-customize{font-size:12px;margin:0 0 10px;color:inherit}
-.overview-customize summary{cursor:pointer;width:fit-content}
-.overview-visibility-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;padding:12px}
-.overview-visibility-grid label{display:flex;align-items:center;gap:7px}
 .finance-undo{position:fixed;z-index:9999;bottom:calc(70px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:16px;border-radius:6px;padding:10px 14px;background:#20383a;color:white;box-shadow:0 4px 10px #0003;white-space:nowrap}
 .finance-undo button{color:white}
 .finance-skeleton{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}

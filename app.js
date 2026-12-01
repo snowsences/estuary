@@ -6221,30 +6221,15 @@ document.getElementById('financeUndoButton')?.addEventListener('click',()=>{
   const action=financeUndoAction;financeUndoAction=null;clearTimeout(financeUndoTimer);
   document.getElementById('financeUndo').classList.add('hidden');if(financialOwner()&&action)action();
 });
-const overviewVisibilityKey='estuary-overview-visibility';
-let overviewVisibility={};
-try{overviewVisibility=JSON.parse(localStorage.getItem(overviewVisibilityKey)||'{}')||{};}catch(e){}
-function customizeOverview(){
-  const controls=document.getElementById('overviewCustomize');if(!controls)return;
-  const options=[['metrics','Summary metrics'],['utility','Utility alerts'],['insights','Insights'],['bills','Bills chart'],['food','Food chart'],['spending','Spending chart'],['savings','Savings chart'],['categories','Category chart']];
-  controls.innerHTML='<summary>Customize Overview</summary><div class="overview-visibility-grid">'+options.map(([id,label])=>'<label><input type="checkbox" data-overview-option="'+id+'" '+(overviewVisibility[id]!==false?'checked':'')+'> '+label+'</label>').join('')+'</div>';
-  controls.addEventListener('change',e=>{const key=e.target.dataset.overviewOption;if(!key)return;overviewVisibility[key]=e.target.checked;localStorage.setItem(overviewVisibilityKey,JSON.stringify(overviewVisibility));applyOverviewVisibility();});
-}
-function applyOverviewVisibility(){
-  const ov=document.getElementById('overview');if(!ov)return;
-  const groups=[['metrics','#metrics'],['utility','#utilityAlert'],['insights','.overview-insights,.overview-insight-host']];
-  groups.forEach(([key,selector])=>ov.querySelectorAll(selector).forEach(el=>el.classList.toggle('overview-user-hidden',overviewVisibility[key]===false)));
-  ov.querySelectorAll('#chartArea .chart-card').forEach(el=>{const heading=el.querySelector('h3')?.textContent.trim().toLowerCase()||'';const key=heading.includes('category')?'categories':heading.includes('bill')?'bills':heading.includes('food')?'food':heading.includes('spending')?'spending':heading.includes('saving')?'savings':'';if(key)el.classList.toggle('overview-user-hidden',overviewVisibility[key]===false);});
-}
+// All Overview sections are enabled; discard the retired per-device preference only.
+try{localStorage.removeItem('estuary-overview-visibility');}catch(_){}
 function renderFinanceLoading(){
   const el=document.getElementById('financeSkeleton');if(!el)return;
   const show=financialOwner()&&!firebaseMonthsConfirmed&&!data.months.some(monthHasData);
   el.classList.toggle('hidden',!show);
   document.getElementById('overview').classList.toggle('finance-is-loading',show);
 }
-customizeOverview();
-afterRender(()=>{applyOverviewVisibility();renderFinanceLoading();});
-document.addEventListener('click',e=>{if(e.target.closest('.nav-tab,.chart-tabs,[data-bill-series],[data-spending-series]'))requestAnimationFrame(applyOverviewVisibility);});
+afterRender(renderFinanceLoading);
 
 function mergeRestoreSettings(incoming,docs){
   const remote=docs.settings?.settings||{},p=remote.planning||{},ip=incoming.planning||{},byId=(a,b)=>[...new Map([...(a||[]),...(b||[])].map(r=>[r.id,r])).values()];
