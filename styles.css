@@ -5331,3 +5331,12 @@ dialog .dialog-inner,
 @media(max-width:680px){.finance-skeleton{grid-template-columns:repeat(2,1fr)}}
 #months .year-timeline{position:sticky;top:var(--finance-sticky-top,0px);z-index:4;background:var(--bg);padding-top:6px;padding-bottom:6px}
 .finance-crosshair{pointer-events:none}
+
+/* Layout only: virtual rows retain the existing transaction-card appearance. */
+.history-window{display:block;min-width:0;overflow-anchor:none}
+.history-window [data-window-rows]{display:block}
+.history-window [data-window-rows]>.history-row{margin-bottom:6px}
+.history-window-navigation{justify-content:flex-end}
+
+/* Authorized local recovery is available while a blocked initial import keeps the app locked. */
+body.auth-locked dialog.authorized-recovery-dialog[open]{display:block!important}

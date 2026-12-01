@@ -1,0 +1,74 @@
+name: Estuary checks
+on:
+  pull_request:
+  push:
+    branches: [main, estuary-reliability-upgrade]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check app.js && node --check sw.js && node --check core/finance.js && node --check core/initial-seed.js && node --check core/ledger.js && node --check core/history-window.js && node --check core/projection.js && node --check features/financial-insights.js && node --check core/projection-worker.js && node --check core/storage.js && node --check core/bootstrap.js && node --check features/recovery.js
+      - run: node scripts/release.cjs
+      - run: node --test tests/*.test.cjs
+      - run: cd vendor/firebase/12.18.0 && sha256sum -c SHA256SUMS
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Audit the pinned Firebase distribution and its dependency graph
+        run: |
+          mkdir -p /tmp/estuary-audit
+          cd /tmp/estuary-audit
+          npm init -y
+          npm install --package-lock-only --ignore-scripts --save-exact firebase@12.18.0
+          npm audit --omit=dev --audit-level=high --json > audit.json || test -s audit.json
+          node "$GITHUB_WORKSPACE/scripts/check-browser-audit.cjs" audit.json
+      - name: Retain full upstream npm audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firebase-npm-audit
+          path: /tmp/estuary-audit/audit.json
+
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock @playwright/test@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --config tests/playwright.config.cjs
+  history-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/audit-history.py
+
+  firestore-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm install --no-save --no-package-lock firebase@12.18.0 @firebase/rules-unit-testing@5.0.2 firebase-tools@15.37.0
+      - name: Run isolated atomic import and restore tests
+        run: npx firebase emulators:exec --config tests/emulator/firebase.json --project demo-estuary-recovery --only firestore "node --test --test-concurrency=1 $GITHUB_WORKSPACE/tests/emulator/*.emulator.cjs"

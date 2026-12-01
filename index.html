@@ -21,8 +21,8 @@
       rel="stylesheet"
     />
     <title>Estuary</title>
-    <meta name="estuary-release" content="137" />
-    <link rel="stylesheet" href="styles.css?v=137" />
+    <meta name="estuary-release" content="148" />
+    <link rel="stylesheet" href="styles.css?v=148" />
   </head>
   <body class="auth-locked">
     <main class="app">
@@ -74,7 +74,7 @@
           ><button class="button primary" id="addExpense">+ Add expense</button>
         </div>
       </header>
-      <p class="notice hidden" id="notice" aria-live="polite"></p><aside id="releaseNotice" class="finance-sync hidden"><span>Estuary update available</span><button class="button primary">Update</button></aside><div class="finance-sync"><span id="financialSyncStatus" role="status" aria-live="polite">Connecting…</span><button class="button ghost hidden" id="retryFinancialSync">Retry sync</button></div>
+      <p class="notice hidden" id="notice" aria-live="polite"></p><aside id="releaseNotice" class="finance-sync hidden"><span>Estuary update available</span><button class="button primary">Update</button></aside><div class="finance-sync"><span id="financialSyncStatus" role="status" aria-live="polite">Connecting…</span><button class="button ghost hidden" id="retryFinancialSync">Retry sync</button></div><aside id="backupReminder" class="finance-sync hidden" role="status"><span>It’s been a month since your last recorded backup. Save an encrypted copy.</span><button type="button" class="button primary" id="backupReminderAction">Back up now</button></aside>
       <section id="overview">
         <select class="hidden" id="monthPicker"></select>
         <aside id="utilityAlert" class="utility-alert hidden" role="status" aria-live="polite"></aside>
@@ -433,7 +433,7 @@
         </div>
       </div>
     </dialog>
-    <div id="financeUndo" class="finance-undo hidden" role="status"><span></span><button class="button ghost" id="financeUndoButton">Undo</button></div><dialog id="planningDialog"></dialog><script src="app.js?v=137"></script>
+    <div id="financeUndo" class="finance-undo hidden" role="status"><span></span><button class="button ghost" id="financeUndoButton">Undo</button></div><dialog id="planningDialog"></dialog><script src="core/finance.js?v=148"></script><script src="core/ledger.js?v=148"></script><script src="core/projection.js?v=148"></script><script src="core/history-window.js?v=148"></script><script src="core/initial-seed.js?v=148"></script><script src="core/storage.js?v=148"></script><script src="core/bootstrap.js?v=148"></script>
     <script type="module" src="firebase-init.js"></script>
   </body>
 </html>
