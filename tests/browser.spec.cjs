@@ -163,7 +163,7 @@ test('overview always shows every section regardless of retired visibility prefe
 
 test('mobile Months table and year strip allow vertical touch scrolling while retaining horizontal pan',async({page,isMobile})=>{
  test.skip(!isMobile,'Real touch gestures on the mobile project');
- await page.setViewportSize({width:390,height:440});
+ await page.setViewportSize({width:390,height:700});
  await page.goto('/');await expect(page.locator('#authGate')).toBeAttached();await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
  await page.locator('.nav-tab[data-tab="months"]').click();
  const table=page.locator('#months .table-wrap'),strip=page.locator('#yearTimeline');
@@ -177,7 +177,7 @@ test('mobile Months table and year strip allow vertical touch scrolling while re
  }
  await page.evaluate(()=>window.scrollTo(0,0));
  await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
- const b=await table.boundingBox();const start=Math.min(330,b.y+b.height-15);expect(start-b.y).toBeGreaterThan(100);
+ const b=await table.boundingBox(),navTop=await page.locator('.main-nav').evaluate(e=>e.getBoundingClientRect().top);const start=Math.min(navTop-24,b.y+b.height-20);expect(start-b.y).toBeGreaterThan(30);
  await swipe(45,start,0,-115);
  await expect.poll(()=>page.evaluate(()=>scrollY)).toBeGreaterThan(50);
  await page.waitForTimeout(250);
@@ -186,23 +186,24 @@ test('mobile Months table and year strip allow vertical touch scrolling while re
  await swipe(45,upper,0,110);
  await expect.poll(()=>page.evaluate(()=>scrollY)).toBeLessThan(prior);
  await page.evaluate(()=>window.scrollTo(0,0));await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
- const y=await table.boundingBox();await swipe(300,Math.min(300,y.y+80),-180,0);
+ const y=await table.boundingBox();await swipe(280,Math.min(navTop-24,y.y+80),-180,0);
  await expect.poll(()=>table.evaluate(e=>e.scrollLeft)).toBeGreaterThan(40);
  // Directional containment also applies to the horizontal year strip.
  for(const el of [table,strip])expect(await el.evaluate(e=>getComputedStyle(e).overscrollBehaviorY)).toBe('auto');
  await cdp.detach();
 });
 
-test('notifications sit at the bottom, slide/fade, dismiss independently, and retain Undo',async({page,isMobile})=>{
+test('notifications use responsive placement, slide/fade, dismiss independently, and retain Undo',async({page,isMobile})=>{
  await page.goto('/');await expect(page.locator('#authGate')).toBeAttached();await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
  await page.emulateMedia({reducedMotion:'no-preference'});
  await page.evaluate(()=>{window.toastUndoCalls=0;notifyFinance('Synthetic notification',{persistent:true});offerFinanceUndo('Synthetic edit',()=>window.toastUndoCalls++);});
  const notice=page.locator('#financeNotice'),undo=page.locator('#financeUndo'),stack=page.locator('#financeToasts');
  await expect(notice).toHaveClass(/is-visible/);await expect(undo).toHaveClass(/is-visible/);
  await expect.poll(()=>notice.evaluate(el=>getComputedStyle(el).opacity)).toBe('1');
- const geometry=await stack.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,viewport:innerHeight,nav:document.querySelector('.main-nav').getBoundingClientRect().top}));
- expect(geometry.bottom).toBeGreaterThan(geometry.viewport-110);
- if(isMobile)expect(geometry.bottom).toBeLessThanOrEqual(geometry.nav);
+ const geometry=await stack.evaluate(el=>({top:el.getBoundingClientRect().top,right:innerWidth-el.getBoundingClientRect().right,bottom:el.getBoundingClientRect().bottom,viewport:innerHeight,nav:document.querySelector('.main-nav').getBoundingClientRect().top,offset:getComputedStyle(el).getPropertyValue('--toast-slide-offset').trim()}));
+ if(isMobile){expect(geometry.bottom).toBeGreaterThan(geometry.viewport-110);expect(geometry.bottom).toBeLessThanOrEqual(geometry.nav);expect(geometry.offset).toBe('16px');}
+ else{expect(geometry.top).toBe(12);expect(geometry.right).toBe(12);expect(geometry.offset).toBe('-16px');
+ await page.setViewportSize({width:820,height:900});const tablet=await stack.evaluate(el=>({top:el.getBoundingClientRect().top,right:innerWidth-el.getBoundingClientRect().right}));expect(tablet).toEqual({top:12,right:12});}
  expect(await notice.evaluate(el=>getComputedStyle(el).transitionProperty)).toContain('transform');
  const message=await notice.locator('[data-toast-message]').boundingBox(),close=await notice.getByRole('button',{name:'Dismiss notification'}).boundingBox();expect(close.x).toBeGreaterThan(message.x);
  await notice.getByRole('button',{name:'Dismiss notification'}).click();

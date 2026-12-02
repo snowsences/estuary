@@ -1,6 +1,6 @@
 /* Start only after authenticated decryption / legacy migration has succeeded. */
 (async()=>{
  const load=src=>new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=src;s.onload=resolve;s.onerror=()=>reject(Error('Could not load '+src));document.body.append(s);});
- try{await EstuaryStore.init();await load('app.js?v=151');await load('features/financial-insights.js?v=151');await load('features/recovery.js?v=151');}
+ try{await EstuaryStore.init();await load('app.js?v=152');await load('features/financial-insights.js?v=152');await load('features/recovery.js?v=152');}
  catch(error){console.error(error);document.body.classList.add('auth-locked');const gate=document.getElementById('authGateStatus');if(gate)gate.textContent=error.message;const b=document.getElementById('authGateSignIn');if(b){b.textContent='Reload';b.onclick=()=>location.reload();}if(!gate){const main=document.createElement('main');main.id='authGate';const section=document.createElement('section');section.className='auth-card';const h=document.createElement('h1');h.textContent='Estuary';const p=document.createElement('p');p.textContent=error.message;p.setAttribute('role','alert');const reload=document.createElement('button');reload.className='button primary';reload.textContent='Reload';reload.onclick=()=>location.reload();section.append(h,p,reload);main.append(section);document.body.append(main);}}
 })();
