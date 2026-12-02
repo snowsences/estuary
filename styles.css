@@ -5320,8 +5320,6 @@ dialog .dialog-inner {
 .auth-locked .finance-sync{display:none!important}
 @media(max-width:760px){.finance-planning-grid{grid-template-columns:1fr}.finance-panel{padding:14px}.main-nav .nav-label{font-size:10px}}
 
-.finance-undo{position:fixed;z-index:9999;bottom:calc(70px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:16px;border-radius:6px;padding:10px 14px;background:#20383a;color:white;box-shadow:0 4px 10px #0003;white-space:nowrap}
-.finance-undo button{color:white}
 .finance-skeleton{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .finance-skeleton i{display:block;height:96px;background:linear-gradient(100deg,rgba(128,128,128,.10),rgba(128,128,128,.23),rgba(128,128,128,.10));background-size:200% 100%;border-radius:8px;animation:finance-shimmer 1.5s linear infinite}
 .finance-is-loading #metrics,.finance-is-loading #chartArea{visibility:hidden}
@@ -5339,3 +5337,27 @@ dialog .dialog-inner {
 
 /* Authorized local recovery is available while a blocked initial import keeps the app locked. */
 body.auth-locked dialog.authorized-recovery-dialog[open]{display:block!important}
+
+/* Bottom-aligned notifications, shared by regular messages and reversible edits. */
+:root{--finance-toast-height:0px}
+.finance-toast-stack{position:fixed;z-index:1000;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(480px,calc(100% - 32px));pointer-events:none;display:flex;flex-direction:column;gap:0}
+.finance-toast-slot{display:grid;grid-template-rows:0fr;visibility:hidden;opacity:0;transform:translateY(16px);transition:grid-template-rows 230ms var(--ease-standard,ease),opacity 180ms ease,transform 230ms var(--ease-standard,ease),visibility 0s linear 230ms;pointer-events:none}
+.finance-toast-slot.is-visible{grid-template-rows:1fr;visibility:visible;opacity:1;transform:translateY(0);transition-delay:0s;pointer-events:auto}
+.finance-toast-clip{min-height:0;overflow:hidden}
+.finance-toast{display:flex;align-items:center;gap:12px;min-height:48px;padding:8px 8px 8px 16px;margin:0 0 8px;border-radius:10px;background:#20383a;color:#fff;box-shadow:0 3px 10px #0003;font-size:14px;line-height:1.4}
+.finance-toast [data-toast-message]{flex:1;min-width:0;overflow-wrap:anywhere}
+.finance-toast .finance-toast-close,.finance-toast .finance-toast-action{display:inline-flex;flex:none;align-items:center;justify-content:center;margin:0;padding:0 10px;border:0;border-radius:6px;background:transparent;color:inherit;box-shadow:none;min-height:40px;cursor:pointer}
+.finance-toast .finance-toast-close{width:40px;padding:0}
+.finance-toast .finance-toast-action{font-weight:700;font-size:14px}
+.finance-toast :is(.finance-toast-close,.finance-toast-action):hover{background:#ffffff1f}
+.finance-toast :is(.finance-toast-close,.finance-toast-action):focus-visible{outline:2px solid currentColor;outline-offset:-3px}
+body.auth-locked .finance-toast-stack{display:none}
+@media(min-width:681px){.app{padding-bottom:calc(32px + var(--finance-toast-height))!important}}
+@media(max-width:680px){
+ .finance-toast-stack{bottom:calc(70px + max(8px,env(safe-area-inset-bottom)));width:calc(100% - 24px)}
+ .app{padding-bottom:calc(160px + var(--finance-toast-height))!important}
+ .header-actions{bottom:calc(70px + 16px + var(--finance-toast-height))!important}
+ .finance-toast .finance-toast-close,.finance-toast .finance-toast-action{min-height:44px}
+ .finance-toast .finance-toast-close{width:44px}
+}
+@media(prefers-reduced-motion:reduce){.finance-toast-slot,.finance-toast-slot.is-visible{transition:none;transform:none}}

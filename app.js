@@ -557,7 +557,7 @@ function persistFinanceNow(){
     return EstuaryStore.persist({data,queue:financialQueue,audit:financialAuditLog,baselines:[...remoteBaselines.entries()],confirmed:[...baselineCollections]},financialQueue.length===0&&!data.todos.some(r=>r.pendingSync)&&confirmedFinanceRefs.size===10);
   }).then(()=>{localSaveFailed=false;return true;}).catch(error=>{
     localSaveFailed=true;console.error('Local save failed',error);financialStatus();
-    const notice=document.getElementById('notice');if(notice){notice.textContent='Private storage write failed. Keep this app open and export a backup.';notice.classList.remove('hidden');}return false;
+    notifyFinance('Private storage write failed. Keep this app open and export a backup.',{persistent:true});return false;
   });
   return pendingPersist;
 }
@@ -1589,7 +1589,7 @@ async function addCashOffset(monthId) {
     data.months.find(x => x.id === monthId).cashOffset += amount;
     save();
     addCloudCashOffset(monthId, amount);
-    notice.textContent = money(amount) + ' added as a cash offset.';
+    notifyFinance(money(amount) + ' added as a cash offset.');
     render();
   }
 }
@@ -1606,7 +1606,7 @@ expenseModifier.oninput = preview;
 saveExpense.onclick = () => {
   const original = num(expenseAmount.value),
     modifier = Math.max(0.9, Math.min(1, num(expenseModifier.value)));
-  if (original <= 0) return (notice.textContent = 'Enter a positive expense amount.');
+  if (original <= 0) return notifyFinance('Enter a positive expense amount.',{persistent:true});
   const final = Math.round(original * modifier * 100) / 100,
     type = expenseType.value,
     keyName = type.toLowerCase();
@@ -1623,7 +1623,7 @@ saveExpense.onclick = () => {
   save();
   dialog.close();
   expenseAmount.value = '';
-  notice.textContent = money(final) + ' added to ' + type.toLowerCase() + '.';
+  notifyFinance(money(final) + ' added to ' + type.toLowerCase() + '.');
   render();
 };
 document.addEventListener('click', event => {
@@ -1669,7 +1669,7 @@ commentField.classList.toggle('hidden', expenseType.value !== 'Spending');
 saveExpense.onclick = () => {
   const original = num(expenseAmount.value),
     modifier = Math.max(0.9, Math.min(1, num(expenseModifier.value)));
-  if (original <= 0) return (notice.textContent = 'Enter a positive expense amount.');
+  if (original <= 0) return notifyFinance('Enter a positive expense amount.',{persistent:true});
   const final = round(original * modifier),
     type = expenseType.value,
     keyName = type.toLowerCase(),
@@ -1691,7 +1691,7 @@ saveExpense.onclick = () => {
   dialog.close();
   expenseAmount.value = '';
   expenseComment.value = '';
-  notice.textContent = money(final) + ' added to ' + type.toLowerCase() + '.';
+  notifyFinance(money(final) + ' added to ' + type.toLowerCase() + '.');
   render();
 };
 document.addEventListener('click', event => {
@@ -1704,7 +1704,7 @@ document.addEventListener('click', event => {
 saveExpense.onclick = () => {
   const original = num(expenseAmount.value),
     modifier = Math.max(0.9, Math.min(1, num(expenseModifier.value)));
-  if (original <= 0) return (notice.textContent = 'Enter a positive expense amount.');
+  if (original <= 0) return notifyFinance('Enter a positive expense amount.',{persistent:true});
   const final = round(original * modifier),
     type = expenseType.value,
     keyName = type.toLowerCase(),
@@ -1729,7 +1729,7 @@ saveExpense.onclick = () => {
   dialog.close();
   expenseAmount.value = '';
   expenseComment.value = '';
-  notice.textContent = money(final) + ' added to ' + type.toLowerCase() + '.';
+  notifyFinance(money(final) + ' added to ' + type.toLowerCase() + '.');
   render();
 };
 const renameSetting = (key, label) => {
@@ -1900,7 +1900,7 @@ function appendExpenseCommentToNotes(month, entry) {
     month.notes = next;
     return true;
   }
-  notice.textContent = `${money(entry.final)} added to spending, but its comment could not be added to Notes because that field is full.`;
+  notifyFinance(`${money(entry.final)} added to spending, but its comment could not be added to Notes because that field is full.`,{persistent:true});
   return false;
 }
 function openNotes(monthId) {
@@ -2872,7 +2872,7 @@ async function addCloudExpense(entry,keyName,notes){
 saveExpense.onclick = () => {
   const original = num(expenseAmount.value),
     modifier = Math.max(0.9, Math.min(1, num(expenseModifier.value)));
-  if (original <= 0) return (notice.textContent = 'Enter a positive expense amount.');
+  if (original <= 0) return notifyFinance('Enter a positive expense amount.',{persistent:true});
   const final = round(original * modifier),
     type = expenseType.value,
     keyName = type.toLowerCase(),
@@ -2897,7 +2897,7 @@ saveExpense.onclick = () => {
   dialog.close();
   expenseAmount.value = '';
   expenseComment.value = '';
-  notice.textContent = money(final) + ' added to ' + type.toLowerCase() + '.';
+  notifyFinance(money(final) + ' added to ' + type.toLowerCase() + '.');
   render();
 };
 render();
@@ -3038,7 +3038,7 @@ function utilityValueMissing(month, key) {
   saveExpense.onclick = () => {
     const original = num(amount.value);
     const appliedModifier = Math.max(0.9, Math.min(1, num(modifier.value)));
-    if (original <= 0) return (notice.textContent = 'Enter a positive expense amount.');
+    if (original <= 0) return notifyFinance('Enter a positive expense amount.',{persistent:true});
     const finalAmount = round(original * appliedModifier);
     const type = storedType.value;
     const keyName = type.toLowerCase();
@@ -3061,13 +3061,12 @@ function utilityValueMissing(month, key) {
       original > 200 && entryComment ? appendExpenseCommentToNotes(targetMonth, entry) : false;
     data.entries.unshift(entry);
     addCloudExpense(entry, keyName, notesChanged ? targetMonth.notes : undefined);
-    offerRecordUndo('Expense added','expenses',null,entry);
+    offerRecordUndo(money(finalAmount)+' added to '+category.toLowerCase()+'.','expenses',null,entry);
     active = entry.month;
     save();
     addDialog.close();
     amount.value = '';
     comment.value = '';
-    notice.textContent = money(finalAmount) + ' added to ' + category.toLowerCase() + '.';
     render();
   };
 })();
@@ -3516,6 +3515,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     authorizedSession = false;
     const exportButton=document.getElementById('gateRecoveryExport');if(exportButton)exportButton.hidden=true;
     document.body.classList.add('auth-locked');
+    hideFinanceToast('financeNotice');hideFinanceToast('financeUndo');
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     gateStatus(message || 'Sign in with Google to continue.');
   };
@@ -4863,11 +4863,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     active = month.id;
     historyView = 'income';
     save();
-    offerRecordUndo(existing?'Extra income edited':'Extra income added','extraIncome',existing,entry);
+    offerRecordUndo(existing?'Extra income updated.':`${money(entry.amount)} in extra income was subtracted from ${month.label} spending.`,'extraIncome',existing,entry);
     extraIncomeDialog.close();
-    notice.textContent = existing
-      ? 'Extra income updated.'
-      : `${money(entry.amount)} in extra income was subtracted from ${month.label} spending.`;
     render();
   });
   document.addEventListener('click', event => {
@@ -6193,7 +6190,8 @@ function initializeFinancialPlanning(){
 }
 initializeFinancialPlanning();
 
-let financeUndoTimer=0,financeUndoAction=null;
+// Toast state is initialized on first use (including early auth lock).
+var financeUndoAction=null;
 function offerRecordUndo(label,collection,before,after){
  const original=before?structuredClone(before):null,expected=after?structuredClone(after):null,id=(expected||original).id,domain=collection==='expenses'?'entries':collection;
  offerFinanceUndo(label,()=>{
@@ -6211,16 +6209,34 @@ function offerRecordUndo(label,collection,before,after){
  });
 }
 
+function toastSlot(id){return document.getElementById(id);}
+function hideFinanceToast(id){
+ const slot=toastSlot(id);if(!slot)return;
+ clearTimeout(slot.toastTimer);slot.toastTimer=0;slot.classList.remove('is-visible');slot.inert=true;
+ if(id==='financeUndo')financeUndoAction=null;
+}
+function showFinanceToast(id,label,duration){
+ const slot=toastSlot(id);if(!slot||document.body.classList.contains('auth-locked'))return;
+ clearTimeout(slot.toastTimer);slot.inert=false;
+ const message=slot.querySelector('[data-toast-message]');message.textContent=displayMode?maskDigits(String(label)):String(label);
+ slot.classList.add('is-visible');
+ slot.toastTimer=duration?setTimeout(()=>hideFinanceToast(id),duration):0;
+}
 function offerFinanceUndo(label,action){
-  const toast=document.getElementById('financeUndo');if(!toast)return;
-  clearTimeout(financeUndoTimer);financeUndoAction=action;
-  toast.querySelector('span').textContent=label;toast.classList.remove('hidden');
-  financeUndoTimer=setTimeout(()=>{toast.classList.add('hidden');financeUndoAction=null;},12000);
+ if(!financialOwner()||document.body.classList.contains('auth-locked'))return;
+ financeUndoAction=action;showFinanceToast('financeUndo',label,12000);
 }
 document.getElementById('financeUndoButton')?.addEventListener('click',()=>{
-  const action=financeUndoAction;financeUndoAction=null;clearTimeout(financeUndoTimer);
-  document.getElementById('financeUndo').classList.add('hidden');if(financialOwner()&&action)action();
+ const action=financeUndoAction;hideFinanceToast('financeUndo');if(financialOwner()&&action)action();
 });
+for(const button of document.querySelectorAll('[data-dismiss-toast]'))button.addEventListener('click',()=>hideFinanceToast(button.dataset.dismissToast));
+// Reserve space below scrollable content and move the floating Add Expense button
+// above the toast stack rather than obscuring it. The nav stays fixed.
+const toastStack=document.getElementById('financeToasts');
+if(toastStack&&typeof ResizeObserver==='function'){
+ const observer=new ResizeObserver(()=>{document.documentElement.style.setProperty('--finance-toast-height',Math.ceil(toastStack.getBoundingClientRect().height)+'px');});
+ observer.observe(toastStack);
+}
 // All Overview sections are enabled; discard the retired per-device preference only.
 try{localStorage.removeItem('estuary-overview-visibility');}catch(_){}
 function renderFinanceLoading(){
@@ -6240,10 +6256,10 @@ function mergeRestoreSettings(incoming,docs){
 }
 
 /* Contextual messages and secure-input dialogs reuse existing UI primitives. */
-function notifyFinance(message){
+function notifyFinance(message,{persistent=false}={}){
  const open=[...document.querySelectorAll('dialog[open]')].at(-1);
- if(open){let p=open.querySelector('[data-finance-message]');if(!p){p=document.createElement('p');p.dataset.financeMessage='';p.setAttribute('role','alert');p.className='small';(open.querySelector('.dialog-inner')||open).append(p);}p.textContent=String(message);return;}
- const n=document.getElementById('notice');if(n){n.textContent=String(message);n.setAttribute('role','status');n.classList.remove('hidden');}
+ if(open){let p=open.querySelector('[data-finance-message]');if(!p){p=document.createElement('p');p.dataset.financeMessage='';p.setAttribute('role','alert');p.className='small';(open.querySelector('.dialog-inner')||open).append(p);}p.textContent=displayMode?maskDigits(String(message)):String(message);return;}
+ showFinanceToast('financeNotice',message,persistent?0:7000);
 }
 function financePrompt(title,message,options={}){
  return new Promise(resolve=>{

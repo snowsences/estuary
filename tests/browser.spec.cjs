@@ -192,3 +192,23 @@ test('mobile Months table and year strip allow vertical touch scrolling while re
  for(const el of [table,strip])expect(await el.evaluate(e=>getComputedStyle(e).overscrollBehaviorY)).toBe('auto');
  await cdp.detach();
 });
+
+test('notifications sit at the bottom, slide/fade, dismiss independently, and retain Undo',async({page,isMobile})=>{
+ await page.goto('/');await expect(page.locator('#authGate')).toBeAttached();await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ await page.evaluate(()=>{window.toastUndoCalls=0;notifyFinance('Synthetic notification',{persistent:true});offerFinanceUndo('Synthetic edit',()=>window.toastUndoCalls++);});
+ const notice=page.locator('#financeNotice'),undo=page.locator('#financeUndo'),stack=page.locator('#financeToasts');
+ await expect(notice).toHaveClass(/is-visible/);await expect(undo).toHaveClass(/is-visible/);
+ await expect.poll(()=>notice.evaluate(el=>getComputedStyle(el).opacity)).toBe('1');
+ const geometry=await stack.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,viewport:innerHeight,nav:document.querySelector('.main-nav').getBoundingClientRect().top}));
+ expect(geometry.bottom).toBeGreaterThan(geometry.viewport-110);
+ if(isMobile)expect(geometry.bottom).toBeLessThanOrEqual(geometry.nav);
+ expect(await notice.evaluate(el=>getComputedStyle(el).transitionProperty)).toContain('transform');
+ const message=await notice.locator('[data-toast-message]').boundingBox(),close=await notice.getByRole('button',{name:'Dismiss notification'}).boundingBox();expect(close.x).toBeGreaterThan(message.x);
+ await notice.getByRole('button',{name:'Dismiss notification'}).click();
+ await expect(notice).not.toHaveClass(/is-visible/);await expect.poll(()=>notice.evaluate(el=>el.getBoundingClientRect().height)).toBe(0);
+ await expect(undo).toHaveClass(/is-visible/);await undo.getByRole('button',{name:'Undo',exact:true}).click();
+ await expect(undo).not.toHaveClass(/is-visible/);expect(await page.evaluate(()=>window.toastUndoCalls)).toBe(1);
+ await page.evaluate(()=>offerFinanceUndo('Dismiss test',()=>window.toastUndoCalls++));
+ await undo.getByRole('button',{name:'Dismiss undo notification'}).click();expect(await page.evaluate(()=>window.toastUndoCalls)).toBe(1);
+});
