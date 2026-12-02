@@ -1,6 +1,6 @@
 // Estuary-only caches. Each release has a complete, versioned offline shell.
-const RELEASE=149, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
-const SHELL=['./','styles.css?v=149','app.js?v=149','core/finance.js?v=149','core/initial-seed.js?v=149','core/history-window.js?v=149','core/ledger.js?v=149','core/storage.js?v=149','core/bootstrap.js?v=149','features/recovery.js?v=149','core/projection.js?v=149','features/financial-insights.js?v=149','core/projection-worker.js?v=149','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
+const RELEASE=150, PREFIX='estuary-shell-', CACHE=PREFIX+RELEASE;
+const SHELL=['./','styles.css?v=150','app.js?v=150','core/finance.js?v=150','core/initial-seed.js?v=150','core/history-window.js?v=150','core/ledger.js?v=150','core/storage.js?v=150','core/bootstrap.js?v=150','features/recovery.js?v=150','core/projection.js?v=150','features/financial-insights.js?v=150','core/projection-worker.js?v=150','firebase-init.js','manifest.webmanifest?v=estuary-11','app-icon.png?v=10','app-icon-maskable.png?v=10','app-icon.png?v=9','vendor/firebase/12.18.0/firebase-app.js','vendor/firebase/12.18.0/firebase-auth.js','vendor/firebase/12.18.0/firebase-firestore.js'];
 const root=new URL('./',self.registration.scope);
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(CACHE);

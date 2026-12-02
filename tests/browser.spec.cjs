@@ -160,3 +160,35 @@ test('overview always shows every section regardless of retired visibility prefe
  await expect(page.locator('#overview .overview-user-hidden')).toHaveCount(0);
  expect(await page.evaluate(()=>localStorage.getItem('estuary-overview-visibility'))).toBeNull();
 });
+
+test('mobile Months table and year strip allow vertical touch scrolling while retaining horizontal pan',async({page,isMobile})=>{
+ test.skip(!isMobile,'Real touch gestures on the mobile project');
+ await page.setViewportSize({width:390,height:440});
+ await page.goto('/');await expect(page.locator('#authGate')).toBeAttached();await expect(page.locator('body')).not.toHaveClass(/auth-locked/,{timeout:25000});
+ await page.locator('.nav-tab[data-tab="months"]').click();
+ const table=page.locator('#months .table-wrap'),strip=page.locator('#yearTimeline');
+ await expect(table).toBeVisible();await expect.poll(()=>table.locator('tbody tr').count()).toBe(12);
+ await expect.poll(()=>page.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight)).toBeGreaterThan(100);
+ const cdp=await page.context().newCDPSession(page);
+ async function swipe(x,y,dx,dy){
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  for(let i=1;i<=10;i++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*i/10,y:y+dy*i/10}]});await page.waitForTimeout(20);}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ }
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
+ const b=await table.boundingBox();const start=Math.min(330,b.y+b.height-15);expect(start-b.y).toBeGreaterThan(100);
+ await swipe(45,start,0,-115);
+ await expect.poll(()=>page.evaluate(()=>scrollY)).toBeGreaterThan(50);
+ await page.waitForTimeout(250);
+ const prior=await page.evaluate(()=>scrollY);
+ const visible=await table.boundingBox();const upper=Math.max(90,visible.y+20);
+ await swipe(45,upper,0,110);
+ await expect.poll(()=>page.evaluate(()=>scrollY)).toBeLessThan(prior);
+ await page.evaluate(()=>window.scrollTo(0,0));await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
+ const y=await table.boundingBox();await swipe(300,Math.min(300,y.y+80),-180,0);
+ await expect.poll(()=>table.evaluate(e=>e.scrollLeft)).toBeGreaterThan(40);
+ // Directional containment also applies to the horizontal year strip.
+ for(const el of [table,strip])expect(await el.evaluate(e=>getComputedStyle(e).overscrollBehaviorY)).toBe('auto');
+ await cdp.detach();
+});

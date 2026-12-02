@@ -4812,10 +4812,14 @@ summary,
   user-select: none;
 }
 dialog,
-dialog .dialog-inner,
+dialog .dialog-inner {
+  overscroll-behavior: contain;
+}
+/* Horizontal scrollers must not swallow vertical page swipes. */
 .table-wrap,
 .year-timeline {
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
 }
 
 @media (prefers-reduced-motion: no-preference) {
